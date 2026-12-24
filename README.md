@@ -16,9 +16,7 @@ No external ML runtime dependencies.
 
 ## Benchmarks (Apple M1 Pro, 32 GB)
 
-![q4metal vs llama.cpp benchmarks](docs/q4metal_benchmarks.png)
-
-Measured on 24 December 2026 against `llama.cpp` build `7b923e60a` (`-ngl 99 -fa 1 -ctk q8_0 -ctv q8_0`) on the same 2-shard `IQ3_S` GGUF. Full report and methodology: [`docs/q4metal_performance.pdf`](docs/q4metal_performance.pdf) ([source](docs/q4metal_performance.typ)).
+Measured on 24 December 2026 against `llama.cpp` build `7b923e60a` (`-ngl 99 -fa 1 -ctk q8_0 -ctv q8_0`) on the same 2-shard `IQ3_S` GGUF.
 
 | Workload | `llama.cpp` | `q4metal` | Delta |
 | --- | --- | --- | --- |
@@ -34,7 +32,7 @@ Measured on 24 December 2026 against `llama.cpp` build `7b923e60a` (`-ngl 99 -fa
 
 At long context, `q4metal` decode holds steady at **36.2 / 36.2 / 35.9 / 35.5 tok/s** (no MTP) at 2K / 4K / 8K / 16K tokens, and **45.9 / 45.5 / 44.9 tok/s** (`--mtp-max 1`) at 2K / 4K / 8K tokens. Memory footprint: **1.22 GB max RSS** (`2.26 GB` dirty footprint) + **21.16 GB GPU alloc** (26.80 GB Metal limit, 64K ctx, Shard 2 `F_NOCACHE` = 0 MB mapped), vs `llama-bench` at **23.70 GB max RSS** (file-backed `mmap` + weights) / `0.41 GB` dirty footprint.
 
-*Single machine, single model, single quantization. See the report for full methodology and caveats.*
+*Single machine, single model, single quantization.*
 
 ## Requirements
 
@@ -124,7 +122,6 @@ include/q4metal/   C++ headers (GGUF, quant, Metal runtime, KV cache, model, MTP
 src/               C++20 / Objective-C++ implementation and CLI entrypoint
 kernels/           Raw Metal Shading Language kernels (GEMV, GEMM, MoE, QSA, DeltaNet, PLE, MTP)
 tests/             Unit, kernel, memory, streaming, and parity tests
-docs/              Performance report (Typst source and PDF)
 ```
 
 ## Known Limitations
