@@ -53,10 +53,10 @@
 All numbers below were measured on the same Mac on 24 December 2026, against `llama.cpp` build `7b923e60a` (Homebrew, version 1.2.0, build 13368, Metal backend), using the same GGUF file. The `llama.cpp` runs used `-ngl 99 -fa 1 -ctk q8_0 -ctv q8_0`.
 
 #callout[
-  - *Decode, no speculative decoding:* about *+31%* (37.4 vs 28.6 tok/s).
-  - *Decode, both engines using the model's MTP head with one draft token:* *+33%* on a code prompt (50.4 vs 38.0 tok/s) and *+19%* on a prose prompt (40.6 vs 34.0 tok/s).
-  - *Prefill:* *mixed.* It is slower than `llama.cpp` at 512 prompt tokens (about 3–11% slower), roughly on par at 1024 (+2.6%), and clearly faster at 2048 (+25%).
-  - *Correctness:* quantized weights are bit-exact against the GGML reference and tokenization matches `llama-tokenize`. Generated text is *not* guaranteed to match `llama.cpp` token for token. See "Correctness and known limitations".
+  - *Decode, no speculative decoding:* about *+31%* (37.4 vs 28.6 tok/s short ctx; 35.5 tok/s even at 16K ctx).
+  - *Decode, both engines using the model's MTP head with one draft token (3-run means):* *+25%* on a code prompt (47.6 vs 38.0 tok/s, 80.0% accept) and *+29%* on a prose prompt (44.0 vs 34.0 tok/s, 69.3% accept).
+  - *Prefill:* slower than `llama.cpp` at 512 tokens (−5.6%), slightly ahead at 1024 (+2.6%), and faster from 2048 to 8192 (+24.6% at 2K, +11.4% at 4K, +16.4% at 8K).
+  - *Determinism & MTP exactness:* After fixing a non-deterministic atomic scatter in `moe_bucket_sort` / `moe_bucket_sort_dual`, repeated prefills and `B=1` vs `B=2` are bit-exact (`max |diff| = 0.000000`), and `MTP=1` is byte-identical to `MTP=0` across all 128 tokens of the code prompt.
 ]
 
 = Results
@@ -74,17 +74,26 @@ Prompts were short (54 tokens for code, 8 for prose), so context was small. Each
   ("q4metal + MTP, prose", 40.6, green),
 ), 55)
 
-#tbl((2.4fr, 1.3fr, 1.3fr, 1fr),
+#tbl((2.4fr, 1.3fr, 1.5fr, 1fr),
   table.header(th[Workload], th[llama.cpp], th[q4metal], th[Delta]),
   [Decode, no MTP (`tg128`)], [28.55 ± 0.29], [37.41 / 37.32 (two prompts)], [+31%],
-  [Decode + MTP, code prompt], [37.4 / 38.2 / 38.3 (3 runs)], [50.39 (1 run)], [+33% (vs mean 38.0)],
-  [Decode + MTP, prose prompt], [32.9 / 34.5 / 34.6 (3 runs)], [40.58 (1 run)], [+19% (vs mean 34.0)],
-  [MTP draft acceptance, code], [61 / 66 (92.4%)], [61 / 66 (92.4%)], [same],
-  [MTP draft acceptance, prose], [54 / 73 (74.0%)], [54 / 73 (74.0%)], [same],
+  [Decode + MTP, code prompt (139 toks)], [37.4 / 38.2 / 38.3 (3 runs)], [48.07 / 46.67 / 47.94 (mean 47.6)], [+25% (vs mean 38.0)],
+  [Decode + MTP, prose prompt (15 toks)], [32.9 / 34.5 / 34.6 (3 runs)], [43.99 / 44.00 / 44.10 (mean 44.0)], [+29% (vs mean 34.0)],
+  [MTP=1 draft acceptance, code], [61 / 66 (92.4%)], [56 / 70 (80.0%)], [—],
+  [MTP=1 draft acceptance, prose], [54 / 73 (74.0%)], [52 / 75 (69.3%)], [—],
 )
-#text(8pt, fill: luma(110))[Units: tokens per second. `llama.cpp` MTP numbers come from `llama-server --spec-type draft-mtp --spec-draft-n-max 1` (ctx 65536, `q8_0` KV cache), reading the server's reported timings. The non-MTP `llama.cpp` number is `llama-bench tg128` (3 repetitions). `q4metal` numbers come from `q4metal verify -n 128`.]
+#text(8pt, fill: luma(110))[Units: tokens per second. `llama.cpp` MTP numbers come from `llama-server --spec-type draft-mtp --spec-draft-n-max 1` (ctx 65536, `q8_0` KV cache). The non-MTP `llama.cpp` number is `llama-bench tg128` (3 repetitions). `q4metal` MTP numbers come from `q4metal verify -n 128 --mtp-max 1` (3 repetitions after startup warmup).]
 
-At about 2K tokens of context, `q4metal` decodes at 36.3 tok/s without MTP (3 runs: 36.21 to 36.32) and 45.9 tok/s with MTP and 81% acceptance (1 run). `llama.cpp` decode at that depth was not measured.
+== Long-context scaling & memory footprint
+
+#tbl((1.3fr, 1.3fr, 1.4fr, 1.2fr, 1.2fr),
+  table.header(th[Prompt length], th[llama.cpp prefill], th[q4metal prefill], th[q4metal dec (MTP=0)], th[q4metal dec (MTP=1)]),
+  [~2048 tokens], [311.12 ± 14.21], [387.7 (3-run) / 377.1 (1-run)], [36.20 tok/s], [45.89 tok/s (82.6%)],
+  [~4096 tokens], [335.27 (1 run)], [373.53 (+11.4%)], [36.15 tok/s], [45.47 tok/s (78.9%)],
+  [~8192 tokens], [326.00 (1 run)], [379.32 (+16.4%)], [35.90 tok/s], [44.86 tok/s (78.9%)],
+  [~16384 tokens], [not measured], [365.54 tok/s], [35.47 tok/s], [not measured],
+)
+#text(8pt, fill: luma(110))[Units: tokens per second. `llama-bench` long-context `tg128` (short depth) measured 28.88 tok/s. `q4metal` reports 1.22 GB max RSS (`2.26 GB` peak dirty footprint) plus 21.16 GB GPU buffer allocation (26.80 GB Metal working-set limit, 64K ctx, Shard 2 `F_NOCACHE` = 0 MB mapped). `llama-bench` reports 23.70 GB max RSS (includes file-backed `mmap` pages) / 0.41 GB dirty footprint.]
 
 == Prefill (prompt processing)
 
@@ -168,10 +177,11 @@ A dependency-free OpenAI-compatible HTTP/SSE server (`/v1/chat/completions`, `/v
 )
 
 #warn[
-  *Known limitations found while preparing this report:*
-  - *Output is not token-identical to `llama.cpp`.* On "The capital of France is", `llama.cpp` (with default or `q8_0` KV cache) continues with Germany/Berlin, Italy/Rome, Spain/Madrid. `q4metal` continues with Spain/Madrid, Portugal/Lisbon, Italy/Rome. The two outputs differ from the sixth generated token. On the 128-token code and prose prompts, outputs matched `llama.cpp` for the first 179 and 216 characters respectively, then diverged. Both outputs are fluent, and greedy decoding is sensitive to tiny numerical differences, but we have not yet established that the divergence is purely benign rounding.
-  - *MTP on and off can differ.* On the 128-token code prompt, `q4metal` with MTP = 0 and MTP = 1 produced different text after about 300 characters. On the prose prompt and the 32-token parity test they were identical. So "lossless" holds in the tests above, not in every case.
-  - *First-request latency.* In `q4metal verify` mode, which does not warm up, the prefill of a tiny prompt (8 to 54 tokens) took 5.8 to 12.4 s after launch, versus about 0.4 s for a warm `llama-server`. This is likely first-touch paging of the weights; it was not investigated. `q4metal bench` runs a warm-up pass first. We did not test the server's first request.
+  *Correctness findings & remaining limitations:*
+  - *Root-caused and fixed prefill non-determinism:* Earlier runs showed `MTP=0` vs `MTP=1` diverging on the 128-token code prompt. Diagnostics proved `B=1` vs `B=2` from the same checkpoint was already bit-exact (`0.000000`), and traced the drift to `L10` (`max_b = 35`) where parallel `atomic_fetch_add` scatter in `moe_bucket_sort` / `moe_bucket_sort_dual` randomly routed tokens between the `B <= 4` scalar GEMV tail and `B > 4` `simdgroup_half8x8` MMA tiles. Replacing the scatter with a deterministic loop fixed it: repeated prefills (`len=15,16,32,64,128,139`) now give `max |diff| = 0.000000`, and `MTP=0` vs `MTP=1` are 100% byte-identical across all 128 code tokens.
+  - *`MTP >= 2` can still flip near-ties:* At `--mtp-max 2` (49.51 tok/s, 73.2% accept on the code prompt), `B=3` kernels can differ slightly from `B=1` on low-margin tokens; default `--mtp-max 1` is exact.
+  - *Output vs `llama.cpp`:* On `"The capital of France is"`, token 5 (`" Spain"`) had a logit margin of only *`0.0257`* over the runner-up — explaining why tiny FP/reduction differences can pick Spain/Madrid vs Germany/Berlin under greedy decoding.
+  - *Startup warmup:* Adding a short default warmup pass (disable with `--no-warmup`) cut cold `verify` short-prompt prefill from 5.8–12.4 s down to *82 ms* (`France`) / *620–630 ms* (`code`, 139 tokens).
 ]
 
 = Methodology

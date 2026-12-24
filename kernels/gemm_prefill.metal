@@ -872,11 +872,16 @@ kernel void moe_bucket_sort(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    for (uint i = tid; i < total; i += 256) {
-        uint e = uint(topk_ids[i]);
-        if (e < p.n_experts) {
-            uint pos = atomic_fetch_add_explicit(&counts[e], 1u, memory_order_relaxed);
-            sorted_idx[pos] = i;
+    // Deterministic scatter: prevents tokens from randomly flipping between the
+    // B<=4 scalar GEMV tail path and the B>4 simdgroup_half8x8 MMA tile path.
+    if (tid == 0) {
+        for (uint i = 0; i < total; ++i) {
+            uint e = uint(topk_ids[i]);
+            if (e < p.n_experts) {
+                uint pos = atomic_load_explicit(&counts[e], memory_order_relaxed);
+                atomic_store_explicit(&counts[e], pos + 1u, memory_order_relaxed);
+                sorted_idx[pos] = i;
+            }
         }
     }
 }
@@ -919,11 +924,16 @@ kernel void moe_bucket_sort_dual(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    for (uint i = tid; i < total; i += 256) {
-        uint e = uint(topk_ids[i]);
-        if (e < p.n_experts) {
-            uint pos = atomic_fetch_add_explicit(&counts[e], 1u, memory_order_relaxed);
-            sorted_idx[pos] = i;
+    // Deterministic scatter: prevents tokens from randomly flipping between the
+    // B<=4 scalar GEMV tail path and the B>4 simdgroup_half8x8 MMA tile path.
+    if (tid == 0) {
+        for (uint i = 0; i < total; ++i) {
+            uint e = uint(topk_ids[i]);
+            if (e < p.n_experts) {
+                uint pos = atomic_load_explicit(&counts[e], memory_order_relaxed);
+                atomic_store_explicit(&counts[e], pos + 1u, memory_order_relaxed);
+                sorted_idx[pos] = i;
+            }
         }
     }
 }

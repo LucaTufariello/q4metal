@@ -53,9 +53,29 @@ void print_usage() {
         "  --preserve-reasoning        Keep past assistant <think> blocks in history\n"
         "  --no-reasoning-preserve     Drop past assistant <think> blocks (default)\n"
         "  --ple-cache-mb <n>          Hot-n-gram PLE RAM LRU cache in MB (default: 64)\n"
+        "  --no-warmup                 Skip startup warm-up pass (serve/verify/bench)\n"
         "  -p, --prompt <text>         Prompt text (verify) or prompt token count (bench, default 512)\n"
         "  -n, --n-predict <n>         Tokens to generate (default: 128 bench / 64 verify)\n"
     );
+}
+
+void warmup_model(q4metal::Qwen4ExpModel& model,
+                  const q4metal::Tokenizer& tok,
+                  const q4metal::ServerConfig& scfg) {
+    std::string werr;
+    q4metal::SpeculativeDecoder dec(model);
+    q4metal::GenerateConfig wcfg;
+    wcfg.max_tokens = 4;
+    wcfg.mtp_draft_max = scfg.mtp_draft_max;
+    wcfg.adaptive_mtp = scfg.adaptive_mtp;
+    wcfg.sampling.temperature = 0.0f;
+    std::vector<int32_t> wout;
+    q4metal::GenerateStats wst{};
+    auto tiny = tok.encode("Warmup.", true);
+    if (tiny.empty()) tiny.push_back(tok.bos_id());
+    dec.generate(tiny, wcfg, wout, wst, nullptr, &werr);
+    model.reset_state();
+    model.ple_streamer().reset_stats();
 }
 
 }  // namespace
@@ -82,6 +102,7 @@ int main(int argc, char** argv) {
 
     q4metal::ServerConfig scfg;
     std::string prompt_arg;
+    bool do_warmup = true;
     int32_t n_predict = (mode == "bench") ? 128 : 64;
     int32_t bench_prompt_len = 512;
 
@@ -105,6 +126,7 @@ int main(int argc, char** argv) {
         else if (a == "--preserve-reasoning") scfg.preserve_reasoning = true;
         else if (a == "--no-reasoning-preserve") scfg.preserve_reasoning = false;
         else if (a == "--ple-cache-mb" && next_val(v)) lopts.ple_cache_mb = static_cast<size_t>(std::atoll(v.c_str()));
+        else if (a == "--no-warmup") do_warmup = false;
         else if ((a == "-p" || a == "--prompt") && next_val(v)) {
             if (mode == "bench") bench_prompt_len = std::atoi(v.c_str());
             else prompt_arg = v;
@@ -142,6 +164,11 @@ int main(int argc, char** argv) {
                 lopts.max_ctx);
 
     if (mode == "serve") {
+        if (do_warmup) {
+            std::printf("[q4metal] Warming up Shard 1 pages...\n");
+            std::fflush(stdout);
+            warmup_model(model, tok, scfg);
+        }
         q4metal::OpenAIServer server(model, tok, scfg);
         g_server = &server;
         std::signal(SIGINT, handle_sigint);
@@ -154,6 +181,9 @@ int main(int argc, char** argv) {
     }
 
     if (mode == "verify") {
+        if (do_warmup) {
+            warmup_model(model, tok, scfg);
+        }
         if (prompt_arg.empty()) prompt_arg = "The capital of France is";
         auto ids = tok.encode(prompt_arg, true);
         q4metal::SpeculativeDecoder dec(model);
@@ -207,20 +237,12 @@ int main(int argc, char** argv) {
         prompt_ids.insert(prompt_ids.end(), end_ids.begin(), end_ids.end());
 
         // Warmup 1 short pass so Shard 1 pages are resident in unified memory
-        {
-            q4metal::SpeculativeDecoder dec(model);
-            q4metal::GenerateConfig wcfg;
-            wcfg.max_tokens = 4;
-            wcfg.mtp_draft_max = scfg.mtp_draft_max;
-            wcfg.sampling.temperature = 0.0f;
-            std::vector<int32_t> wout;
-            q4metal::GenerateStats wst{};
-            std::vector<int32_t> tiny(prompt_ids.begin(), prompt_ids.begin() + std::min<size_t>(16, prompt_ids.size()));
-            dec.generate(tiny, wcfg, wout, wst, nullptr, &err);
+        if (do_warmup) {
+            warmup_model(model, tok, scfg);
+        } else {
+            model.reset_state();
+            model.ple_streamer().reset_stats();
         }
-
-        model.reset_state();
-        model.ple_streamer().reset_stats();
 
         q4metal::SpeculativeDecoder dec(model);
         q4metal::GenerateConfig gcfg;

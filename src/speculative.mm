@@ -172,7 +172,9 @@ bool SpeculativeDecoder::generate(const std::vector<int32_t>& prompt_tokens,
                     }
                     ++chain_pos;
                     if (greedy) {
-                        draft_toks[k] = argmax_f32(mtp_k.logits, vocab_size);
+                        draft_toks[k] = sampler.should_force_think_end()
+                                            ? cfg.sampling.think_end_id
+                                            : argmax_f32(mtp_k.logits, vocab_size);
                     } else {
                         sampler.compute_sparse_probs(mtp_k.logits, vocab_size, draft_probs[k]);
                         draft_toks[k] = sample_from_sparse(draft_probs[k], sampler.rng());

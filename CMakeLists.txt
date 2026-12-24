@@ -65,6 +65,17 @@ set(Q4METAL_KERNEL_FILES
 file(GLOB METAL_CRYPTEX_BINS
     "/private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain*/Metal.xctoolchain/usr/bin/metal"
 )
+if(NOT METAL_CRYPTEX_BINS)
+    execute_process(
+        COMMAND xcrun --sdk macosx --find metal
+        OUTPUT_VARIABLE XCRUN_METAL_BIN
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+    if(XCRUN_METAL_BIN AND EXISTS "${XCRUN_METAL_BIN}")
+        set(METAL_CRYPTEX_BINS "${XCRUN_METAL_BIN}")
+    endif()
+endif()
 if(METAL_CRYPTEX_BINS)
     list(GET METAL_CRYPTEX_BINS 0 Q4METAL_METAL_COMPILER)
     get_filename_component(METAL_BIN_DIR "${Q4METAL_METAL_COMPILER}" DIRECTORY)

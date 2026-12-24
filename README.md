@@ -16,18 +16,25 @@ No external ML runtime dependencies.
 
 ## Benchmarks (Apple M1 Pro, 32 GB)
 
+![q4metal vs llama.cpp benchmarks](docs/q4metal_benchmarks.png)
+
 Measured on 24 December 2026 against `llama.cpp` build `7b923e60a` (`-ngl 99 -fa 1 -ctk q8_0 -ctv q8_0`) on the same 2-shard `IQ3_S` GGUF. Full report and methodology: [`docs/q4metal_performance.pdf`](docs/q4metal_performance.pdf) ([source](docs/q4metal_performance.typ)).
 
 | Workload | `llama.cpp` | `q4metal` | Delta |
 | --- | --- | --- | --- |
 | Decode, no MTP (`tg128`) | 28.55 ± 0.29 tok/s | 37.41 / 37.32 tok/s | **+31%** |
-| Decode + MTP (`draft=1`), code | 38.0 tok/s (mean of 3) | 50.39 tok/s | **+33%** |
-| Decode + MTP (`draft=1`), prose | 34.0 tok/s (mean of 3) | 40.58 tok/s | **+19%** |
+| Decode + MTP (`draft=1`), code (3 runs) | 38.0 tok/s (mean) | 47.6 tok/s (46.7–48.1, 80% accept) | **+25%** |
+| Decode + MTP (`draft=1`), prose (3 runs) | 34.0 tok/s (mean) | 44.0 tok/s (44.0–44.1, 69% accept) | **+29%** |
 | Prefill ~512 tokens | 351.31 ± 1.45 tok/s | 331.8 tok/s (314.4–340.5) | −5.6% |
 | Prefill ~1024 tokens | 369.33 ± 2.04 tok/s | 378.8 tok/s (375.4–381.3) | +2.6% |
 | Prefill ~2048 tokens | 311.12 ± 14.21 tok/s | 387.7 tok/s (383.9–389.7) | **+24.6%** |
+| Prefill ~4096 tokens | 335.27 tok/s (1 run) | 373.53 tok/s | **+11.4%** |
+| Prefill ~8192 tokens | 326.00 tok/s (1 run) | 379.32 tok/s | **+16.4%** |
+| Prefill ~16384 tokens | — | 365.54 tok/s | — |
 
-*Single machine, single model, single quantization. Sample sizes are small (see report for caveats).*
+At long context, `q4metal` decode holds steady at **36.2 / 36.2 / 35.9 / 35.5 tok/s** (no MTP) at 2K / 4K / 8K / 16K tokens, and **45.9 / 45.5 / 44.9 tok/s** (`--mtp-max 1`) at 2K / 4K / 8K tokens. Memory footprint: **1.22 GB max RSS** (`2.26 GB` dirty footprint) + **21.16 GB GPU alloc** (26.80 GB Metal limit, 64K ctx, Shard 2 `F_NOCACHE` = 0 MB mapped), vs `llama-bench` at **23.70 GB max RSS** (file-backed `mmap` + weights) / `0.41 GB` dirty footprint.
+
+*Single machine, single model, single quantization. See the report for full methodology and caveats.*
 
 ## Requirements
 
@@ -74,6 +81,7 @@ This builds `build/q4metal`, `build/q4metal.metallib` (when the Metal toolchain 
 | `--preserve-reasoning` | off | Keep past assistant `<think>` blocks in history |
 | `--no-reasoning-preserve` | on | Drop past assistant `<think>` blocks |
 | `--ple-cache-mb <n>` | `64` | Hot-n-gram PLE RAM LRU cache size in MB |
+| `--no-warmup` | off | Skip startup warm-up pass (`serve`/`verify`/`bench`) |
 | `-p, --prompt <val>` | `512` (bench) | Prompt token count (`bench`) or prompt text (`verify`) |
 | `-n, --n-predict <n>` | `128` / `64` | Tokens to generate (`bench` / `verify`) |
 
@@ -121,7 +129,10 @@ docs/              Performance report (Typst source and PDF)
 
 ## Known Limitations
 
-- **Token-level differences vs `llama.cpp`:** Outputs are fluent and match initially on short prompts, but can diverge under greedy decoding due to small numerical differences.
-- **MTP parity on longer prompts:** MTP on and off matched in `test_parity` (32 tokens) and on the prose prompt, but diverged after ~300 characters on the 128-token code prompt.
-- **Cold first request in `verify` mode:** Without a warm-up pass, first-touch weight paging took 5.8–12.4 s on short prompts (`bench` warms up first).
+- **Token-level differences vs `llama.cpp`:** On `"The capital of France is"`, token 5 (`" Spain"`) had only a `0.0257` logit margin, so tiny FP/reduction differences can pick different continuations under greedy decoding.
+- **Deterministic prefill & `MTP=1` exactness:** Prefill (`len=15..139`) and `B=1` vs `B=2` are bit-exact (`0.000000` diff), and default `--mtp-max 1` matched `MTP=0` byte-for-byte on all 128 code tokens. Higher `--mtp-max >= 2` (49.5 tok/s on code) can still diverge slightly on low-margin tokens.
 - **Hardware/model scope:** Tuned specifically for Qwen4-35B-A3B (`IQ3_S`) on Apple M1 Pro.
+
+## License
+
+[MIT](LICENSE)
