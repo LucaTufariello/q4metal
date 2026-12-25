@@ -701,21 +701,29 @@ void OpenAIServer::handle_chat_completions(int client_fd, const std::string& bod
     const std::string req_id = "chatcmpl-q4m-" + std::to_string(unix_now());
     const int64_t created = unix_now();
 
-    // 4. Multi-turn prefix reuse via turn-boundary checkpoint!
+    // 4. Multi-turn prefix reuse: try longest matching checkpoint first (turn-end slot 0,
+    //    then prompt-end slot 1 for --no-reasoning-preserve when <think> was stripped).
     std::vector<int32_t> delta_prompt_ids;
-    const int32_t ckpt_pos = model_.kv_cache().checkpoint_pos();
     bool reused_prefix = false;
-    if (ckpt_pos > 0 &&
-        cached_prefix_tokens_.size() == static_cast<size_t>(ckpt_pos) &&
-        full_prompt_ids.size() > static_cast<size_t>(ckpt_pos) &&
-        std::equal(cached_prefix_tokens_.begin(), cached_prefix_tokens_.end(), full_prompt_ids.begin())) {
-        if (model_.kv_cache().restore_checkpoint(ckpt_pos)) {
-            model_.set_ple_history(cached_m2_, cached_m1_);
-            delta_prompt_ids.assign(full_prompt_ids.begin() + ckpt_pos, full_prompt_ids.end());
-            reused_prefix = true;
+    auto try_restore = [&](int32_t slot, const std::vector<int32_t>& toks, int32_t m2, int32_t m1) -> bool {
+        const int32_t ckpt_pos = model_.kv_cache().checkpoint_pos(slot);
+        if (ckpt_pos > 0 &&
+            toks.size() == static_cast<size_t>(ckpt_pos) &&
+            full_prompt_ids.size() > static_cast<size_t>(ckpt_pos) &&
+            std::equal(toks.begin(), toks.end(), full_prompt_ids.begin())) {
+            if (model_.kv_cache().restore_checkpoint(ckpt_pos, slot)) {
+                model_.set_ple_history(m2, m1);
+                gcfg.prev_mtp_h = model_.kv_cache().checkpoint_last_h(slot);
+                delta_prompt_ids.assign(full_prompt_ids.begin() + ckpt_pos, full_prompt_ids.end());
+                return true;
+            }
         }
-    }
-    if (!reused_prefix) {
+        return false;
+    };
+    if (try_restore(0, cached_prefix_tokens_, cached_m2_, cached_m1_) ||
+        try_restore(1, cached_prompt_tokens_, cached_prompt_m2_, cached_prompt_m1_)) {
+        reused_prefix = true;
+    } else {
         model_.reset_state();
         delta_prompt_ids = full_prompt_ids;
     }
@@ -815,7 +823,21 @@ void OpenAIServer::handle_chat_completions(int client_fd, const std::string& bod
         return client_alive;
     };
 
-    if (!decoder.generate(delta_prompt_ids, gcfg, gen_ids, stats, on_token, &err)) {
+    PrefillCallback on_prefill_done;
+    if (!cfg_.preserve_reasoning) {
+        on_prefill_done = [&](int32_t seq_len, const float* h_last, int32_t m2, int32_t m1) {
+            if (seq_len > 0 && static_cast<size_t>(seq_len) == full_prompt_ids.size() &&
+                seq_len < model_.kv_cache().max_ctx() - 256) {
+                if (model_.kv_cache().save_checkpoint(seq_len, h_last, /*ckpt_idx=*/1)) {
+                    cached_prompt_tokens_ = full_prompt_ids;
+                    cached_prompt_m2_ = m2;
+                    cached_prompt_m1_ = m1;
+                }
+            }
+        };
+    }
+
+    if (!decoder.generate(delta_prompt_ids, gcfg, gen_ids, stats, on_token, &err, on_prefill_done)) {
         if (!stream) {
             send_http_json(client_fd, 500, "Internal Server Error",
                            "{\"error\":{\"message\":" + json_escape(err) + "}}");
@@ -834,9 +856,11 @@ void OpenAIServer::handle_chat_completions(int client_fd, const std::string& bod
                 if (cached_prefix_tokens_.size() < total_consumed) cached_prefix_tokens_.push_back(g);
             }
             if (cached_prefix_tokens_.size() == total_consumed &&
-                model_.kv_cache().save_checkpoint(new_pos)) {
+                model_.kv_cache().save_checkpoint(new_pos, model_.last_trunk_h(), /*ckpt_idx=*/0)) {
                 cached_m2_ = model_.prev_m2();
                 cached_m1_ = model_.prev_m1();
+            } else {
+                cached_prefix_tokens_.clear();
             }
         }
     }
@@ -914,6 +938,10 @@ void OpenAIServer::handle_completions(int client_fd, const std::string& body) {
         return;
     }
 
+    // /v1/completions overwrites the shared QSA K/V buffers, so invalidate chat checkpoints.
+    model_.kv_cache().invalidate_checkpoints();
+    cached_prefix_tokens_.clear();
+    cached_prompt_tokens_.clear();
     model_.reset_state();
     GenerateConfig gcfg;
     gcfg.max_tokens = std::max(1, static_cast<int32_t>(req.num_or("max_tokens", 128)));

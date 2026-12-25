@@ -153,3 +153,10 @@ target_compile_definitions(test_parity PRIVATE
     Q4METAL_METALLIB_PATH="${CMAKE_CURRENT_BINARY_DIR}/q4metal.metallib"
 )
 add_test(NAME test_parity COMMAND test_parity)
+
+add_executable(test_synthetic tests/test_synthetic.mm)
+target_link_libraries(test_synthetic PRIVATE q4metal_metal)
+target_compile_definitions(test_synthetic PRIVATE
+    Q4METAL_METALLIB_PATH="${CMAKE_CURRENT_BINARY_DIR}/q4metal.metallib"
+)
+add_test(NAME test_synthetic COMMAND test_synthetic)

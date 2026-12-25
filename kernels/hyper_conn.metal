@@ -64,30 +64,6 @@ kernel void hc_grouped_rmsnorm(
     }
 }
 
-// Splits lo_inject [n_tok, low_rank + hc] (already scaled by 1/hc):
-// applies SiLU to first `low_rank` cols -> lo_out [n_tok, low_rank],
-// and copies last `hc` cols -> inject_out [n_tok, hc].
-// If has_inject == 0 (for output_hc_down [n_tok, low_rank]), only applies SiLU in-place.
-kernel void hc_down_silu_split(
-    device const float* lo_inject  [[buffer(0)]],
-    device float*       lo_out     [[buffer(1)]],
-    device float*       inject_out [[buffer(2)]],
-    constant HcParams&  p          [[buffer(3)]],
-    constant uint&      has_inject [[buffer(4)]],
-    uint2 gid                      [[thread_position_in_grid]]) {
-    const uint col = gid.x;
-    const uint tok = gid.y;
-    const uint stride = p.low_rank + (has_inject ? p.hc : 0);
-    if (col >= stride || tok >= p.n_tok) return;
-
-    const float v = lo_inject[ulong(tok) * stride + col];
-    if (col < p.low_rank) {
-        lo_out[ulong(tok) * p.low_rank + col] = silu_f32(v);
-    } else if (has_inject) {
-        inject_out[ulong(tok) * p.hc + (col - p.low_rank)] = v;
-    }
-}
-
 // Fused HC pre-mix (float4 vectorized!): mixed[tok, d] = (1 / hc) * sum_s (xn[tok, s, d] * sigmoid(gate[tok, s, d]))
 // Grid: (hidden / 4, n_tok, 1)
 kernel void hc_pre_gated_mean(

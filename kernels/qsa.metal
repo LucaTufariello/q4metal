@@ -283,10 +283,17 @@ kernel void qsa_indexer_score_blocks(
     }
 }
 
+// Order-preserving IEEE-754 float -> uint32 mapping for exact radix selection.
+inline uint qsa_float_to_ord(float f) {
+    uint u = as_type<uint>(f);
+    return (u & 0x80000000u) ? ~u : (u ^ 0x80000000u);
+}
+
 // ============================================================================
 // 6. Top-512 Block Selection per token (outputs block indices + active count)
 // Grid: (n_tok, 1, 1), Threadgroup: (256, 1, 1).
 // When visible blocks <= 512 (seq_len <= 2048), skips sorting and selects all!
+// For > 512 blocks, uses exact 8-bit MSB radix select (<= 4 passes instead of 22!).
 // ============================================================================
 kernel void qsa_select_top512_blocks(
     device const float* scores       [[buffer(0)]],  // [n_tok, n_blocks]
@@ -310,64 +317,78 @@ kernel void qsa_select_top512_blocks(
         return;
     }
 
-    // Parallel histogram/threshold Top-512 selection for long context (>2048 tokens)
+    // Exact 8-bit MSB radix select over order-preserving uint32 scores (at most 4 global passes!)
     device const float* sc = scores + ulong(tok) * n_blocks;
-    threadgroup float tg_min[256];
-    threadgroup float tg_max[256];
+    threadgroup atomic_uint tg_hist[256];
     threadgroup atomic_uint tg_cnt;
+    threadgroup uint tg_prefix;
+    threadgroup uint tg_done;
 
-    float lo = INFINITY;
-    float hi = -INFINITY;
-    for (uint b = tid; b < vis_blocks; b += 256) {
-        float v = sc[b];
-        if (v > -1e20f) {
-            lo = min(lo, v);
-            hi = max(hi, v);
-        }
-    }
-    tg_min[tid] = lo;
-    tg_max[tid] = hi;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint s = 128; s > 0; s >>= 1) {
-        if (tid < s) {
-            tg_min[tid] = min(tg_min[tid], tg_min[tid + s]);
-            tg_max[tid] = max(tg_max[tid], tg_max[tid + s]);
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
+    uint prefix = 0u;
+    uint match_mask = 0u;
+    uint above_cnt = 0u;
 
-    lo = tg_min[0];
-    hi = tg_max[0];
-    // 20 iterations of binary search narrow threshold to exact Top-512 cutoff
-    for (uint iter = 0; iter < 20; ++iter) {
-        float mid = 0.5f * (lo + hi);
-        if (tid == 0) atomic_store_explicit(&tg_cnt, 0u, memory_order_relaxed);
+    for (uint pass = 0; pass < 4u; ++pass) {
+        const uint shift = 24u - pass * 8u;
+        atomic_store_explicit(&tg_hist[tid], 0u, memory_order_relaxed);
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        uint local_c = 0;
         for (uint b = tid; b < vis_blocks; b += 256) {
-            if (sc[b] > mid) ++local_c;
+            uint ord = qsa_float_to_ord(sc[b]);
+            if ((ord & match_mask) == prefix) {
+                uint bin = (ord >> shift) & 0xFFu;
+                atomic_fetch_add_explicit(&tg_hist[bin], 1u, memory_order_relaxed);
+            }
         }
-        if (local_c > 0) atomic_fetch_add_explicit(&tg_cnt, local_c, memory_order_relaxed);
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        uint c = atomic_load_explicit(&tg_cnt, memory_order_relaxed);
-        if (c > p.max_sel_blocks) lo = mid;
-        else hi = mid;
+        if (tid == 0) {
+            uint running = above_cnt;
+            uint chosen = 0u;
+            uint chosen_cnt = 0u;
+            for (int bin = 255; bin >= 0; --bin) {
+                uint c = atomic_load_explicit(&tg_hist[bin], memory_order_relaxed);
+                if (running + c >= p.max_sel_blocks) {
+                    chosen = uint(bin);
+                    chosen_cnt = c;
+                    break;
+                }
+                running += c;
+            }
+            above_cnt = running;
+            prefix |= (chosen << shift);
+            tg_prefix = prefix;
+            // Stop early as soon as the cutoff bin has an exact boundary or single element!
+            tg_done = ((running + chosen_cnt == p.max_sel_blocks) || (chosen_cnt <= 1u)) ? 1u : 0u;
+            atomic_store_explicit(&tg_cnt, above_cnt, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        prefix = tg_prefix;
+        match_mask |= (0xFFu << shift);
+        above_cnt = atomic_load_explicit(&tg_cnt, memory_order_relaxed);
+        if (tg_done != 0u) break;
     }
 
-    // Gather blocks strictly > hi, then fill ties == hi up to max_sel_blocks
+    // Gather blocks strictly > cutoff prefix first, then fill ties == cutoff prefix up to max_sel_blocks
+    // (When tg_done stopped early, prefix holds the exact chosen upper-bit prefix; match_mask masks active bits!)
+    const uint cutoff_pfx = prefix;
+    const uint active_mask = match_mask;
     if (tid == 0) atomic_store_explicit(&tg_cnt, 0u, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
+
     for (uint b = tid; b < vis_blocks; b += 256) {
-        if (sc[b] > hi) {
+        uint ord_m = qsa_float_to_ord(sc[b]) & active_mask;
+        if (ord_m > cutoff_pfx) {
             uint idx = atomic_fetch_add_explicit(&tg_cnt, 1u, memory_order_relaxed);
             if (idx < p.max_sel_blocks) dst[idx] = int32_t(b);
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+
     for (uint b = tid; b < vis_blocks; b += 256) {
-        if (sc[b] >= lo && sc[b] <= hi) {
+        uint ord_m = qsa_float_to_ord(sc[b]) & active_mask;
+        if (ord_m == cutoff_pfx) {
             uint idx = atomic_fetch_add_explicit(&tg_cnt, 1u, memory_order_relaxed);
             if (idx < p.max_sel_blocks) dst[idx] = int32_t(b);
         }

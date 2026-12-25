@@ -45,10 +45,16 @@ private:
     int listen_fd_ = -1;
     std::atomic<bool> stop_flag_{false};
 
-    // Multi-turn prefix checkpoint cache for OpenCode tool loops
+    // Multi-turn prefix checkpoint caches for OpenCode tool loops:
+    // - Turn-end checkpoint (slot 0): reused when preserve_reasoning=true or no <think> block was emitted.
+    // - Prompt-end checkpoint (slot 1): reused when --no-reasoning-preserve strips <think> on turn 2+.
     std::vector<int32_t> cached_prefix_tokens_;
     int32_t cached_m2_ = -1;
     int32_t cached_m1_ = -1;
+
+    std::vector<int32_t> cached_prompt_tokens_;
+    int32_t cached_prompt_m2_ = -1;
+    int32_t cached_prompt_m1_ = -1;
 };
 
 }  // namespace q4metal

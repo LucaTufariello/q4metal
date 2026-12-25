@@ -27,6 +27,9 @@ struct ModelLoadOptions {
     int32_t num_state_slots = 4;       // Zero-copy MTP rollback slots (supports K <= 3)
     size_t ple_cache_mb = 64;          // Hot-n-gram LRU cache in RAM
     int ple_io_threads = 16;           // Parallel F_NOCACHE NVMe workers (saturates M1 Pro NVMe QD)
+    bool enable_mtp = true;            // When false, skips allocating 286 MB Q4_0 draft head shadow copy
+    bool use_q4_draft_head = true;     // True: Q4_0 draft LM head; False: exact Q8_0 draft LM head
+    int32_t grouped_gu_bn16_max_tok = 0;   // Use BN=16 grouped GU work list when n_tok <= threshold (0 = always BN=32)
 };
 
 class Qwen4ExpModel {
@@ -45,10 +48,13 @@ public:
 
     // Prefills a prompt in chunks (updating backbone KV/DeltaNet/PLE states and
     // optionally populating blk.40 MTP QSA KV cache). Returns logits & h_nextn for the last token!
+    // When resuming from a checkpoint at pos > 0, pass the saved trunk hidden state for pos - 1
+    // in prev_mtp_h so blk.40's KV cache at pos - 1 is exact.
     bool prefill(const std::vector<int32_t>& tokens,
                  bool sync_mtp_kv,
                  ForwardResult& out,
-                 std::string* err_out = nullptr);
+                 std::string* err_out = nullptr,
+                 const float* prev_mtp_h = nullptr);
 
     // Runs backbone forward pass for B tokens (1 <= B <= max_batch_tokens) starting at pos = kv.seq_len().
     // - If save_all_slots == true (for MTP verify, B <= 4): writes each step t's DeltaNet/PLE/indexer
@@ -67,13 +73,16 @@ public:
     // mtp_pos0 .. mtp_pos0 + B - 1, taking candidate tokens[0..B-1] and trunk/prev-MTP hidden states
     // h_in [B, 8192].
     // If compute_logits == true, computes logits via nextn.hc_head_* + output.weight for the last token!
+    // If reuse_embd_offset >= 0, reuses already-dequantized rows starting at embd_buf[reuse_embd_offset]
+    // instead of re-dequantizing tokens[] on CPU (used during prefill sync).
     bool forward_mtp(const int32_t* tokens,
                      const float* h_in,
                      int32_t n_tok,
                      int32_t mtp_pos0,
                      bool compute_logits,
                      ForwardResult& out,
-                     std::string* err_out = nullptr);
+                     std::string* err_out = nullptr,
+                     int32_t reuse_embd_offset = -1);
 
     // O(1) zero-copy state commit after MTP speculative verification.
     void commit_speculative(int32_t committed_slot,
@@ -85,6 +94,10 @@ public:
     int32_t prev_m2() const { return prev_m2_; }
     int32_t prev_m1() const { return prev_m1_; }
     void set_ple_history(int32_t m2, int32_t m1) { prev_m2_ = m2; prev_m1_ = m1; }
+
+    // Last consumed trunk hidden state [hc * hidden] for exact blk.40 KV continuity on checkpoint resume.
+    void set_last_trunk_h(const float* h);
+    const float* last_trunk_h() const { return last_trunk_h_.empty() ? nullptr : last_trunk_h_.data(); }
 
     const Qwen4ExpConfig& config() const { return cfg_; }
     const GgufModel& gguf() const { return gguf_; }
@@ -117,6 +130,7 @@ private:
 
     int32_t prev_m2_ = -1;
     int32_t prev_m1_ = -1;
+    std::vector<float> last_trunk_h_;
 };
 
 }  // namespace q4metal

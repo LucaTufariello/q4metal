@@ -186,6 +186,7 @@ int main(int argc, char** argv) {
 
         const uint32_t H = 2048, F = 512, E = 256, K = 8, B = 2;
         auto x_buf = ctx.alloc_shared(B * H * sizeof(float));
+        auto rlog_buf = ctx.alloc_shared(B * E * sizeof(float));
         auto ids_buf = ctx.alloc_shared(B * K * sizeof(int32_t));
         auto w_buf = ctx.alloc_shared(B * K * sizeof(float));
         auto shg_buf = ctx.alloc_shared(B * sizeof(float));
@@ -200,15 +201,21 @@ int main(int argc, char** argv) {
             id<MTLCommandBuffer> cb = [q commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
 
-            // 1) Router + Top8 + Shared Gate
-            [enc setComputePipelineState:(id<MTLComputePipelineState>)ctx.get_pipeline("moe_router_top8")];
+            // 1) Cooperative Router Logits + Softmax Top-8
+            [enc setComputePipelineState:(id<MTLComputePipelineState>)ctx.get_pipeline("moe_router_logits_b2")];
             [enc setBuffer:(id<MTLBuffer>)x_buf.handle offset:0 atIndex:0];
             [enc setBuffer:(id<MTLBuffer>)tv_r.mtl_buffer offset:tv_r.offset atIndex:1];
             [enc setBuffer:(id<MTLBuffer>)tv_shg.mtl_buffer offset:tv_shg.offset atIndex:2];
-            [enc setBuffer:(id<MTLBuffer>)ids_buf.handle offset:0 atIndex:3];
-            [enc setBuffer:(id<MTLBuffer>)w_buf.handle offset:0 atIndex:4];
-            [enc setBuffer:(id<MTLBuffer>)shg_buf.handle offset:0 atIndex:5];
-            [enc setBytes:&mp length:sizeof(mp) atIndex:6];
+            [enc setBuffer:(id<MTLBuffer>)rlog_buf.handle offset:0 atIndex:3];
+            [enc setBuffer:(id<MTLBuffer>)shg_buf.handle offset:0 atIndex:4];
+            [enc setBytes:&mp length:sizeof(mp) atIndex:5];
+            [enc dispatchThreadgroups:MTLSizeMake(E + 1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
+
+            [enc setComputePipelineState:(id<MTLComputePipelineState>)ctx.get_pipeline("moe_softmax_top8")];
+            [enc setBuffer:(id<MTLBuffer>)rlog_buf.handle offset:0 atIndex:0];
+            [enc setBuffer:(id<MTLBuffer>)ids_buf.handle offset:0 atIndex:1];
+            [enc setBuffer:(id<MTLBuffer>)w_buf.handle offset:0 atIndex:2];
+            [enc setBytes:&mp length:sizeof(mp) atIndex:3];
             [enc dispatchThreadgroups:MTLSizeMake(B, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
 
             // 2) Shared Expert Gate+Up+SwiGLU
@@ -333,7 +340,7 @@ int main(int argc, char** argv) {
         std::printf("[GPU ] Fused 256-expert MoE + Shared Expert (blk.3 IQ3_S/IQ4_XS/Q8_0): max_diff = %.6g\n", md);
         CHECK(md < 1e-3f);
 
-        ctx.free_buffer(x_buf); ctx.free_buffer(ids_buf); ctx.free_buffer(w_buf);
+        ctx.free_buffer(x_buf); ctx.free_buffer(rlog_buf); ctx.free_buffer(ids_buf); ctx.free_buffer(w_buf);
         ctx.free_buffer(shg_buf); ctx.free_buffer(hexp_buf); ctx.free_buffer(hsh_buf); ctx.free_buffer(y_buf);
     }
 
@@ -428,13 +435,15 @@ int main(int argc, char** argv) {
 
     // 4. Verify all remaining pipeline states compile & load cleanly from q4metal.metallib!
     const char* all_kernels[] = {
-        "gemv_q8_0", "gemv_q8_0_r2", "gemv_q4_K", "gemv_iq4_xs", "gemv_iq3_s", "gemv_bf16", "gemv_f32",
-        "moe_router_top8", "moe_shexp_gate_up_swiglu_q8_0",
+        "gemv_q8_0", "gemv_q8_0_r2", "gemv_q8_0_r2_b2",
+        "gemv_q4_K", "gemv_iq4_xs", "gemv_iq3_s", "gemv_bf16", "gemv_f32",
+        "moe_router_logits_b2", "moe_softmax_top8", "moe_bucket_sort_dual", "moe_shexp_gate_up_swiglu_q8_0",
         "moe_exps_gate_up_swiglu_iq3_s", "moe_exps_gate_up_swiglu_iq4_xs", "moe_exps_gate_up_swiglu_q8_0",
+        "moe_exps_gu_r32_iq3_s", "moe_exps_gu_r32_iq4_xs", "moe_exps_gu_r32_q8_0",
         "moe_down_reduce_iq4_xs", "moe_down_reduce_q4_K", "moe_down_reduce_q8_0",
-        "hc_init_broadcast", "hc_grouped_rmsnorm", "hc_down_silu_split", "hc_pre_gated_mean", "hc_post_combine",
+        "hc_init_broadcast", "hc_grouped_rmsnorm", "hc_pre_gated_mean", "hc_post_combine", "hc_post_combine_norm",
         "deltanet_conv1d_silu", "deltanet_qk_l2norm", "deltanet_beta_gate",
-        "deltanet_recurrence_fused", "deltanet_norm_sigmoid_gate",
+        "deltanet_recurrence_fused", "deltanet_recurrence_decode_fused", "deltanet_norm_sigmoid_gate",
         "qsa_q_norm_rope_split", "qsa_kv_norm_rope_store_q8_0",
         "qsa_indexer_q_norm_rope", "qsa_indexer_k_pool_update",
         "qsa_indexer_score_blocks", "qsa_select_top512_blocks", "qsa_sparse_flash_attn_q8_0",
@@ -512,6 +521,7 @@ int main(int argc, char** argv) {
         ctx.free_buffer(y_buf);
     }
 
-    std::printf("[PASS] test_kernels: all 36 M1 Pro Metal kernels compiled, verified, and benchmarked!\n");
+    std::printf("[PASS] test_kernels: all %zu M1 Pro Metal kernels compiled, verified, and benchmarked!\n",
+                sizeof(all_kernels) / sizeof(all_kernels[0]));
     return 0;
 }

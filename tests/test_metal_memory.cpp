@@ -85,10 +85,21 @@ int main(int argc, char** argv) {
     kv.commit_speculative(2, 128);
     CHECK(kv.active_slot() == 2 && kv.seq_len() == 128);
 
-    // Write sentinel into active slot's DeltaNet state, checkpoint, mutate, and restore!
+    // Write sentinels into active slot's DeltaNet state AND blk.40 MTP tail (which lives in slot 0!)
     float* dn_ptr = reinterpret_cast<float*>(
         static_cast<uint8_t*>(kv.deltanet_state_buf().contents) + kv.deltanet_state_offset(2, 0));
     dn_ptr[0] = 42.5f;
+    const size_t tail_per_layer = static_cast<size_t>(cfg.indexer_key_length) * sizeof(float);
+    float* bb_tail = reinterpret_cast<float*>(
+        static_cast<uint8_t*>(kv.qsa_idx_tail_buf().contents) + (2 * 11 + 0) * tail_per_layer);
+    float* mtp_tail_slot0 = reinterpret_cast<float*>(
+        static_cast<uint8_t*>(kv.qsa_idx_tail_buf().contents) + 10 * tail_per_layer);
+    float* mtp_tail_slot2 = reinterpret_cast<float*>(
+        static_cast<uint8_t*>(kv.qsa_idx_tail_buf().contents) + (2 * 11 + 10) * tail_per_layer);
+    bb_tail[0] = 7.25f;
+    mtp_tail_slot0[0] = 99.5f;
+    mtp_tail_slot2[0] = -1.0f;
+
     CHECK(kv.save_checkpoint(128));
     kv.reset();
     CHECK(kv.seq_len() == 0);
@@ -96,7 +107,13 @@ int main(int argc, char** argv) {
     CHECK(kv.seq_len() == 128 && kv.active_slot() == 0);
     float* dn_restored = reinterpret_cast<float*>(
         static_cast<uint8_t*>(kv.deltanet_state_buf().contents) + kv.deltanet_state_offset(0, 0));
+    float* bb_restored = reinterpret_cast<float*>(
+        static_cast<uint8_t*>(kv.qsa_idx_tail_buf().contents));
+    float* mtp_restored = reinterpret_cast<float*>(
+        static_cast<uint8_t*>(kv.qsa_idx_tail_buf().contents) + 10 * tail_per_layer);
     CHECK(dn_restored[0] == 42.5f);
+    CHECK(bb_restored[0] == 7.25f);
+    CHECK(mtp_restored[0] == 99.5f);
 
     std::printf("[PASS] test_metal_memory: 910 zero-copy GPU tensors + 64K HybridStateCache fit under M1 Pro GPU limit!\n");
     return 0;

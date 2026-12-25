@@ -830,63 +830,11 @@ kernel void gemm_q8_0_shexp_gu_sg(
 }
 
 // ============================================================================
-// 5. GPU Bucket Sort + Parallel BN=16 Work-Item Emitter!
+// 5. Parallel Deterministic GPU Bucket Sort (dual BN=16 and BN=32 work lists)
+//    - 8-SG sliced atomic histograms -> exact cross-SG exclusive scan
+//    - simd_prefix_exclusive_sum for expert offsets & tile work lists
+//    - 8-way parallel atomic-free scatter preserving exact ascending token order!
 // ============================================================================
-kernel void moe_bucket_sort(
-    device const int32_t*     topk_ids    [[buffer(0)]],
-    device uint32_t*          exp_offsets [[buffer(1)]],
-    device uint32_t*          sorted_idx  [[buffer(2)]],
-    device uint32_t*          tile_work   [[buffer(3)]],
-    device uint32_t*          tile_count  [[buffer(4)]],
-    constant MoeBucketParams& p           [[buffer(5)]],
-    uint tid                              [[thread_index_in_threadgroup]]) {
-    const uint total = p.n_tok * p.top_k;
-    threadgroup atomic_uint counts[256];
-    threadgroup uint32_t offs[257];
-
-    atomic_store_explicit(&counts[tid], 0u, memory_order_relaxed);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    for (uint i = tid; i < total; i += 256) {
-        uint e = uint(topk_ids[i]);
-        if (e < p.n_experts) atomic_fetch_add_explicit(&counts[e], 1u, memory_order_relaxed);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    if (tid == 0) {
-        uint acc = 0;
-        uint n_tiles = 0;
-        for (uint e = 0; e < p.n_experts; ++e) {
-            uint cnt = atomic_load_explicit(&counts[e], memory_order_relaxed);
-            offs[e] = acc;
-            exp_offsets[e] = acc;
-            atomic_store_explicit(&counts[e], acc, memory_order_relaxed);
-            for (uint s = 0; s < cnt; s += 16) {
-                tile_work[n_tiles++] = (e << 16) | (acc + s);
-            }
-            acc += cnt;
-        }
-        offs[p.n_experts] = acc;
-        exp_offsets[p.n_experts] = acc;
-        tile_count[0] = n_tiles;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    // Deterministic scatter: prevents tokens from randomly flipping between the
-    // B<=4 scalar GEMV tail path and the B>4 simdgroup_half8x8 MMA tile path.
-    if (tid == 0) {
-        for (uint i = 0; i < total; ++i) {
-            uint e = uint(topk_ids[i]);
-            if (e < p.n_experts) {
-                uint pos = atomic_load_explicit(&counts[e], memory_order_relaxed);
-                atomic_store_explicit(&counts[e], pos + 1u, memory_order_relaxed);
-                sorted_idx[pos] = i;
-            }
-        }
-    }
-}
-
-// Dual-granularity bucket sort: emits BOTH BN=16 work list (for Down) AND BN=32 work list (for GU)!
 kernel void moe_bucket_sort_dual(
     device const int32_t*     topk_ids      [[buffer(0)]],
     device uint32_t*          exp_offsets   [[buffer(1)]],
@@ -896,42 +844,103 @@ kernel void moe_bucket_sort_dual(
     constant MoeBucketParams& p             [[buffer(5)]],
     device uint32_t*          tile_work_32  [[buffer(6)]],
     device uint32_t*          tile_count_32 [[buffer(7)]],
-    uint tid                                [[thread_index_in_threadgroup]]) {
+    uint tid                                [[thread_index_in_threadgroup]],
+    uint lane                               [[thread_index_in_simdgroup]],
+    uint sgid                               [[simdgroup_index_in_threadgroup]]) {
     const uint total = p.n_tok * p.top_k;
-    threadgroup atomic_uint counts[256];
-    atomic_store_explicit(&counts[tid], 0u, memory_order_relaxed);
+    const uint n_exp = p.n_experts;
+
+    threadgroup atomic_uint sg_hist[8 * 256];   // 8 KB: per-SG counts -> per-SG exclusive offsets
+    threadgroup uint32_t    exp_cnt[256];       // 1 KB
+    threadgroup uint32_t    exp_base[256];      // 1 KB
+    threadgroup uint32_t    sg_exp_tot[8];
+    threadgroup uint32_t    sg_t16_tot[8];
+    threadgroup uint32_t    sg_t32_tot[8];
+
+    for (uint i = tid; i < 8u * 256u; i += 256u) {
+        atomic_store_explicit(&sg_hist[i], 0u, memory_order_relaxed);
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    for (uint i = tid; i < total; i += 256) {
+    // 1. Divide [0, total) into 8 contiguous slices; each SG counts its slice in parallel.
+    const uint chunk = (total + 7u) >> 3;
+    const uint s0 = min(total, sgid * chunk);
+    const uint s1 = min(total, s0 + chunk);
+    for (uint i = s0 + lane; i < s1; i += 32u) {
         uint e = uint(topk_ids[i]);
-        if (e < p.n_experts) atomic_fetch_add_explicit(&counts[e], 1u, memory_order_relaxed);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    if (tid == 0) {
-        uint acc = 0, n16 = 0, n32 = 0;
-        for (uint e = 0; e < p.n_experts; ++e) {
-            uint cnt = atomic_load_explicit(&counts[e], memory_order_relaxed);
-            exp_offsets[e] = acc;
-            atomic_store_explicit(&counts[e], acc, memory_order_relaxed);
-            for (uint s = 0; s < cnt; s += 16) tile_work_16[n16++] = (e << 16) | (acc + s);
-            for (uint s = 0; s < cnt; s += 32) tile_work_32[n32++] = (e << 16) | (acc + s);
-            acc += cnt;
+        if (e < n_exp) {
+            atomic_fetch_add_explicit(&sg_hist[sgid * 256u + e], 1u, memory_order_relaxed);
         }
-        exp_offsets[p.n_experts] = acc;
-        tile_count_16[0] = n16;
-        tile_count_32[0] = n32;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Deterministic scatter: prevents tokens from randomly flipping between the
-    // B<=4 scalar GEMV tail path and the B>4 simdgroup_half8x8 MMA tile path.
+    // 2. Per expert e=tid: convert sg_hist[0..7][e] to exclusive prefix offsets & compute total count.
+    uint my_cnt = 0u;
+    if (tid < n_exp) {
+        uint run = 0u;
+        for (uint s = 0; s < 8u; ++s) {
+            uint c = atomic_load_explicit(&sg_hist[s * 256u + tid], memory_order_relaxed);
+            atomic_store_explicit(&sg_hist[s * 256u + tid], run, memory_order_relaxed);
+            run += c;
+        }
+        my_cnt = run;
+        exp_cnt[tid] = run;
+    }
+
+    // 3. Parallel exclusive scan for exp_offsets, tile_work_16, and tile_work_32 across 256 threads.
+    const uint my_t16 = (tid < n_exp) ? ((my_cnt + 15u) >> 4) : 0u;
+    const uint my_t32 = (tid < n_exp) ? ((my_cnt + 31u) >> 5) : 0u;
+
+    const uint exp_px = simd_prefix_exclusive_sum(my_cnt);
+    const uint t16_px = simd_prefix_exclusive_sum(my_t16);
+    const uint t32_px = simd_prefix_exclusive_sum(my_t32);
+    if (lane == 31u) {
+        sg_exp_tot[sgid] = exp_px + my_cnt;
+        sg_t16_tot[sgid] = t16_px + my_t16;
+        sg_t32_tot[sgid] = t32_px + my_t32;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    uint exp_sg_base = 0u, t16_sg_base = 0u, t32_sg_base = 0u;
+    for (uint s = 0; s < sgid; ++s) {
+        exp_sg_base += sg_exp_tot[s];
+        t16_sg_base += sg_t16_tot[s];
+        t32_sg_base += sg_t32_tot[s];
+    }
+
+    const uint my_base = exp_sg_base + exp_px;
+    if (tid < n_exp) {
+        exp_base[tid] = my_base;
+        exp_offsets[tid] = my_base;
+        const uint t16_off = t16_sg_base + t16_px;
+        for (uint s = 0; s < my_t16; ++s) {
+            tile_work_16[t16_off + s] = (tid << 16) | (my_base + s * 16u);
+        }
+        const uint t32_off = t32_sg_base + t32_px;
+        for (uint s = 0; s < my_t32; ++s) {
+            tile_work_32[t32_off + s] = (tid << 16) | (my_base + s * 32u);
+        }
+    }
     if (tid == 0) {
-        for (uint i = 0; i < total; ++i) {
+        uint tot_e = 0u, tot_16 = 0u, tot_32 = 0u;
+        for (uint s = 0; s < 8u; ++s) {
+            tot_e  += sg_exp_tot[s];
+            tot_16 += sg_t16_tot[s];
+            tot_32 += sg_t32_tot[s];
+        }
+        exp_offsets[n_exp] = tot_e;
+        tile_count_16[0] = tot_16;
+        tile_count_32[0] = tot_32;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // 4. 8-way parallel atomic-free deterministic scatter (exact ascending order within each expert!).
+    if (lane == 0) {
+        threadgroup uint* my_offs = reinterpret_cast<threadgroup uint*>(sg_hist) + sgid * 256u;
+        for (uint i = s0; i < s1; ++i) {
             uint e = uint(topk_ids[i]);
-            if (e < p.n_experts) {
-                uint pos = atomic_load_explicit(&counts[e], memory_order_relaxed);
-                atomic_store_explicit(&counts[e], pos + 1u, memory_order_relaxed);
+            if (e < n_exp) {
+                uint pos = exp_base[e] + my_offs[e]++;
                 sorted_idx[pos] = i;
             }
         }
@@ -1532,9 +1541,10 @@ kernel void moe_grouped_gu_bn32_iq3_s(
     const uint n_sblocks = p.hidden / QK_K;
     const uint sg_row = sgid * 16;
 
-    threadgroup half     sAg[64 * 36];
-    threadgroup half     sAu[64 * 36];
-    threadgroup half     sB[32 * 36];
+    threadgroup half     sMem[5760];  // 11,520 B: aliased as sAg/sAu/sB (MMA) or staged sX (B<=4 tail)
+    threadgroup half*    sAg = sMem;
+    threadgroup half*    sAu = sMem + 2304;
+    threadgroup half*    sB  = sMem + 4608;
     threadgroup half4    sGridH[512];
     threadgroup ushort4  sSignMask[16];
     threadgroup uint32_t sFlat[32];
@@ -1550,59 +1560,155 @@ kernel void moe_grouped_gu_bn32_iq3_s(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    if (B <= 4) {
+    if (B <= 4 && p.hidden == 2048u) {
+        // Stage X once in sMem (zero extra TG mem, eliminates 16x redundant global X reads!)
+        // B<=2: 1 pass (B*2048 <= 4096 halfs). B=3,4: 2 passes of 1024 halfs/tok + TG partial sums.
         const uint ib = lane >> 2, il = lane & 3;
-        const uint elem_off = ib * 32 + il * 8;
+        const uint x4_base = (ib * 32u + il * 8u) >> 2;
         const uint sh0 = 8 - 2 * il, sh1 = 7 - 2 * il;
-        const uint t0 = sTok[0], t1 = (B > 1) ? sTok[1] : t0, t2 = (B > 2) ? sTok[2] : t0, t3 = (B > 3) ? sTok[3] : t0;
-        for (uint r = 0; r < 16; ++r) {
-            const uint row = m0 + sg_row + r;
-            if (row >= p.ffn_dim) break;
-            const ulong row_off = ulong(e) * p.ffn_dim * n_sblocks + ulong(row) * n_sblocks;
-            device const block_iq3_s* wg = W_gate + row_off;
-            device const block_iq3_s* wu = W_up   + row_off;
-            float g0 = 0.0f, g1 = 0.0f, g2 = 0.0f, g3 = 0.0f, u0 = 0.0f, u1 = 0.0f, u2 = 0.0f, u3 = 0.0f;
-            for (uint sb = 0; sb < n_sblocks; ++sb) {
-                const uint xo = sb * 256 + elem_off;
-                device const float4* xv0 = reinterpret_cast<device const float4*>(X + ulong(t0) * p.hidden + xo);
-                half4 x0a = half4(xv0[0]), x0b = half4(xv0[1]);
-                half4 x1a = half4(0), x1b = half4(0), x2a = half4(0), x2b = half4(0), x3a = half4(0), x3b = half4(0);
-                if (B > 1) { device const float4* xv = reinterpret_cast<device const float4*>(X + ulong(t1) * p.hidden + xo); x1a = half4(xv[0]); x1b = half4(xv[1]); }
-                if (B > 2) { device const float4* xv = reinterpret_cast<device const float4*>(X + ulong(t2) * p.hidden + xo); x2a = half4(xv[0]); x2b = half4(xv[1]); }
-                if (B > 3) { device const float4* xv = reinterpret_cast<device const float4*>(X + ulong(t3) * p.hidden + xo); x3a = half4(xv[0]); x3b = half4(xv[1]); }
-                {
-                    device const block_iq3_s* blk = wg + sb;
-                    const uint8_t sc_b = blk->scales[ib >> 1];
-                    const float db = float(blk->d) * float(1 + 2 * ((ib & 1) ? (sc_b >> 4) : (sc_b & 0xF)));
-                    const uint qh_b = uint(blk->qh[ib]);
-                    const ushort q01 = *reinterpret_cast<device const ushort*>(blk->qs + ib * 8 + il * 2);
-                    const uint s = uint(blk->signs[ib * 4 + il]);
-                    half4 wa = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) & 0xFFu) | ((qh_b << sh0) & 256u)]) | sSignMask[s & 0xFu]);
-                    half4 wb = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) >> 8)    | ((qh_b << sh1) & 256u)]) | sSignMask[s >> 4]);
-                    g0 = fma(db, float(dot(wa, x0a) + dot(wb, x0b)), g0);
-                    if (B > 1) g1 = fma(db, float(dot(wa, x1a) + dot(wb, x1b)), g1);
-                    if (B > 2) g2 = fma(db, float(dot(wa, x2a) + dot(wb, x2b)), g2);
-                    if (B > 3) g3 = fma(db, float(dot(wa, x3a) + dot(wb, x3b)), g3);
+
+        if (B <= 2u) {
+            for (uint b = 0; b < B; ++b) {
+                device const float4* xv = reinterpret_cast<device const float4*>(X + ulong(sTok[b]) * 2048u);
+                threadgroup half4* sx4 = reinterpret_cast<threadgroup half4*>(sMem + b * 2048u);
+                #pragma unroll
+                for (uint i = tid; i < 512u; i += 128u) sx4[i] = half4(xv[i]);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            threadgroup const half4* sX0 = reinterpret_cast<threadgroup const half4*>(sMem);
+            threadgroup const half4* sX1 = reinterpret_cast<threadgroup const half4*>(sMem + 2048u);
+            for (uint r = 0; r < 16; ++r) {
+                const uint row = m0 + sg_row + r;
+                if (row >= p.ffn_dim) break;
+                const ulong row_off = ulong(e) * p.ffn_dim * 8u + ulong(row) * 8u;
+                device const block_iq3_s* wg = W_gate + row_off;
+                device const block_iq3_s* wu = W_up   + row_off;
+                float g0 = 0.0f, g1 = 0.0f, u0 = 0.0f, u1 = 0.0f;
+                for (uint sb = 0; sb < 8u; ++sb) {
+                    const uint xo = sb * 64u + x4_base;
+                    half4 x0a = sX0[xo], x0b = sX0[xo + 1u];
+                    half4 x1a = (B > 1u) ? sX1[xo] : half4(0.0h);
+                    half4 x1b = (B > 1u) ? sX1[xo + 1u] : half4(0.0h);
+                    {
+                        device const block_iq3_s* blk = wg + sb;
+                        const uint8_t sc_b = blk->scales[ib >> 1];
+                        const float db = float(blk->d) * float(1 + 2 * ((ib & 1) ? (sc_b >> 4) : (sc_b & 0xF)));
+                        const uint qh_b = uint(blk->qh[ib]);
+                        const ushort q01 = *reinterpret_cast<device const ushort*>(blk->qs + ib * 8 + il * 2);
+                        const uint s = uint(blk->signs[ib * 4 + il]);
+                        half4 wa = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) & 0xFFu) | ((qh_b << sh0) & 256u)]) | sSignMask[s & 0xFu]);
+                        half4 wb = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) >> 8)    | ((qh_b << sh1) & 256u)]) | sSignMask[s >> 4]);
+                        g0 = fma(db, float(dot(wa, x0a) + dot(wb, x0b)), g0);
+                        if (B > 1u) g1 = fma(db, float(dot(wa, x1a) + dot(wb, x1b)), g1);
+                    }
+                    {
+                        device const block_iq3_s* blk = wu + sb;
+                        const uint8_t sc_b = blk->scales[ib >> 1];
+                        const float db = float(blk->d) * float(1 + 2 * ((ib & 1) ? (sc_b >> 4) : (sc_b & 0xF)));
+                        const uint qh_b = uint(blk->qh[ib]);
+                        const ushort q01 = *reinterpret_cast<device const ushort*>(blk->qs + ib * 8 + il * 2);
+                        const uint s = uint(blk->signs[ib * 4 + il]);
+                        half4 wa = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) & 0xFFu) | ((qh_b << sh0) & 256u)]) | sSignMask[s & 0xFu]);
+                        half4 wb = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) >> 8)    | ((qh_b << sh1) & 256u)]) | sSignMask[s >> 4]);
+                        u0 = fma(db, float(dot(wa, x0a) + dot(wb, x0b)), u0);
+                        if (B > 1u) u1 = fma(db, float(dot(wa, x1a) + dot(wb, x1b)), u1);
+                    }
                 }
-                {
-                    device const block_iq3_s* blk = wu + sb;
-                    const uint8_t sc_b = blk->scales[ib >> 1];
-                    const float db = float(blk->d) * float(1 + 2 * ((ib & 1) ? (sc_b >> 4) : (sc_b & 0xF)));
-                    const uint qh_b = uint(blk->qh[ib]);
-                    const ushort q01 = *reinterpret_cast<device const ushort*>(blk->qs + ib * 8 + il * 2);
-                    const uint s = uint(blk->signs[ib * 4 + il]);
-                    half4 wa = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) & 0xFFu) | ((qh_b << sh0) & 256u)]) | sSignMask[s & 0xFu]);
-                    half4 wb = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) >> 8)    | ((qh_b << sh1) & 256u)]) | sSignMask[s >> 4]);
-                    u0 = fma(db, float(dot(wa, x0a) + dot(wb, x0b)), u0);
-                    if (B > 1) u1 = fma(db, float(dot(wa, x1a) + dot(wb, x1b)), u1);
-                    if (B > 2) u2 = fma(db, float(dot(wa, x2a) + dot(wb, x2b)), u2);
-                    if (B > 3) u3 = fma(db, float(dot(wa, x3a) + dot(wb, x3b)), u3);
+                g0 = simd_sum(g0); u0 = simd_sum(u0);
+                if (lane == 0) H_exp[ulong(sFlat[0]) * p.ffn_dim + row] = silu_f32(g0) * u0;
+                if (B > 1u) {
+                    g1 = simd_sum(g1); u1 = simd_sum(u1);
+                    if (lane == 0) H_exp[ulong(sFlat[1]) * p.ffn_dim + row] = silu_f32(g1) * u1;
                 }
             }
-            g0 = simd_sum(g0); u0 = simd_sum(u0); if (lane == 0) H_exp[ulong(sFlat[0]) * p.ffn_dim + row] = silu_f32(g0) * u0;
-            if (B > 1) { g1 = simd_sum(g1); u1 = simd_sum(u1); if (lane == 0) H_exp[ulong(sFlat[1]) * p.ffn_dim + row] = silu_f32(g1) * u1; }
-            if (B > 2) { g2 = simd_sum(g2); u2 = simd_sum(u2); if (lane == 0) H_exp[ulong(sFlat[2]) * p.ffn_dim + row] = silu_f32(g2) * u2; }
-            if (B > 3) { g3 = simd_sum(g3); u3 = simd_sum(u3); if (lane == 0) H_exp[ulong(sFlat[3]) * p.ffn_dim + row] = silu_f32(g3) * u3; }
+            return;
+        }
+
+        // B == 3 or 4: 2 passes over 4 super-blocks (1024 halfs/tok), partial sums in sMem[4096..5119] (512 floats)
+        threadgroup float* sPartG = reinterpret_cast<threadgroup float*>(sMem + 4096u);  // [64, 4]
+        threadgroup float* sPartU = reinterpret_cast<threadgroup float*>(sMem + 4608u);  // [64, 4]
+        for (uint half_i = 0; half_i < 2u; ++half_i) {
+            const uint sb0 = half_i * 4u;
+            const uint k_off = half_i * 1024u;
+            for (uint b = 0; b < B; ++b) {
+                device const float4* xv = reinterpret_cast<device const float4*>(X + ulong(sTok[b]) * 2048u + k_off);
+                threadgroup half4* sx4 = reinterpret_cast<threadgroup half4*>(sMem + b * 1024u);
+                #pragma unroll
+                for (uint i = tid; i < 256u; i += 128u) sx4[i] = half4(xv[i]);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            for (uint r = 0; r < 16; ++r) {
+                const uint r_local = sg_row + r;
+                const uint row = m0 + r_local;
+                if (row >= p.ffn_dim) break;
+                const ulong row_off = ulong(e) * p.ffn_dim * 8u + ulong(row) * 8u;
+                device const block_iq3_s* wg = W_gate + row_off + sb0;
+                device const block_iq3_s* wu = W_up   + row_off + sb0;
+                float g0 = 0.0f, g1 = 0.0f, g2 = 0.0f, g3 = 0.0f;
+                float u0 = 0.0f, u1 = 0.0f, u2 = 0.0f, u3 = 0.0f;
+                for (uint sb = 0; sb < 4u; ++sb) {
+                    const uint xo = sb * 64u + x4_base;
+                    half4 x0a = reinterpret_cast<threadgroup const half4*>(sMem + 0u    )[xo];
+                    half4 x0b = reinterpret_cast<threadgroup const half4*>(sMem + 0u    )[xo + 1u];
+                    half4 x1a = reinterpret_cast<threadgroup const half4*>(sMem + 1024u )[xo];
+                    half4 x1b = reinterpret_cast<threadgroup const half4*>(sMem + 1024u )[xo + 1u];
+                    half4 x2a = reinterpret_cast<threadgroup const half4*>(sMem + 2048u )[xo];
+                    half4 x2b = reinterpret_cast<threadgroup const half4*>(sMem + 2048u )[xo + 1u];
+                    half4 x3a = (B > 3u) ? reinterpret_cast<threadgroup const half4*>(sMem + 3072u)[xo] : half4(0.0h);
+                    half4 x3b = (B > 3u) ? reinterpret_cast<threadgroup const half4*>(sMem + 3072u)[xo + 1u] : half4(0.0h);
+                    {
+                        device const block_iq3_s* blk = wg + sb;
+                        const uint8_t sc_b = blk->scales[ib >> 1];
+                        const float db = float(blk->d) * float(1 + 2 * ((ib & 1) ? (sc_b >> 4) : (sc_b & 0xF)));
+                        const uint qh_b = uint(blk->qh[ib]);
+                        const ushort q01 = *reinterpret_cast<device const ushort*>(blk->qs + ib * 8 + il * 2);
+                        const uint s = uint(blk->signs[ib * 4 + il]);
+                        half4 wa = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) & 0xFFu) | ((qh_b << sh0) & 256u)]) | sSignMask[s & 0xFu]);
+                        half4 wb = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) >> 8)    | ((qh_b << sh1) & 256u)]) | sSignMask[s >> 4]);
+                        g0 = fma(db, float(dot(wa, x0a) + dot(wb, x0b)), g0);
+                        g1 = fma(db, float(dot(wa, x1a) + dot(wb, x1b)), g1);
+                        g2 = fma(db, float(dot(wa, x2a) + dot(wb, x2b)), g2);
+                        if (B > 3u) g3 = fma(db, float(dot(wa, x3a) + dot(wb, x3b)), g3);
+                    }
+                    {
+                        device const block_iq3_s* blk = wu + sb;
+                        const uint8_t sc_b = blk->scales[ib >> 1];
+                        const float db = float(blk->d) * float(1 + 2 * ((ib & 1) ? (sc_b >> 4) : (sc_b & 0xF)));
+                        const uint qh_b = uint(blk->qh[ib]);
+                        const ushort q01 = *reinterpret_cast<device const ushort*>(blk->qs + ib * 8 + il * 2);
+                        const uint s = uint(blk->signs[ib * 4 + il]);
+                        half4 wa = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) & 0xFFu) | ((qh_b << sh0) & 256u)]) | sSignMask[s & 0xFu]);
+                        half4 wb = as_type<half4>(as_type<ushort4>(sGridH[(uint(q01) >> 8)    | ((qh_b << sh1) & 256u)]) | sSignMask[s >> 4]);
+                        u0 = fma(db, float(dot(wa, x0a) + dot(wb, x0b)), u0);
+                        u1 = fma(db, float(dot(wa, x1a) + dot(wb, x1b)), u1);
+                        u2 = fma(db, float(dot(wa, x2a) + dot(wb, x2b)), u2);
+                        if (B > 3u) u3 = fma(db, float(dot(wa, x3a) + dot(wb, x3b)), u3);
+                    }
+                }
+                g0 = simd_sum(g0); u0 = simd_sum(u0);
+                g1 = simd_sum(g1); u1 = simd_sum(u1);
+                g2 = simd_sum(g2); u2 = simd_sum(u2);
+                if (B > 3u) { g3 = simd_sum(g3); u3 = simd_sum(u3); }
+                if (lane == 0) {
+                    const uint po = r_local * 4u;
+                    if (half_i == 0u) {
+                        sPartG[po + 0u] = g0; sPartU[po + 0u] = u0;
+                        sPartG[po + 1u] = g1; sPartU[po + 1u] = u1;
+                        sPartG[po + 2u] = g2; sPartU[po + 2u] = u2;
+                        if (B > 3u) { sPartG[po + 3u] = g3; sPartU[po + 3u] = u3; }
+                    } else {
+                        H_exp[ulong(sFlat[0]) * p.ffn_dim + row] = silu_f32(sPartG[po + 0u] + g0) * (sPartU[po + 0u] + u0);
+                        H_exp[ulong(sFlat[1]) * p.ffn_dim + row] = silu_f32(sPartG[po + 1u] + g1) * (sPartU[po + 1u] + u1);
+                        H_exp[ulong(sFlat[2]) * p.ffn_dim + row] = silu_f32(sPartG[po + 2u] + g2) * (sPartU[po + 2u] + u2);
+                        if (B > 3u) {
+                            H_exp[ulong(sFlat[3]) * p.ffn_dim + row] = silu_f32(sPartG[po + 3u] + g3) * (sPartU[po + 3u] + u3);
+                        }
+                    }
+                }
+            }
+            if (half_i == 0u) threadgroup_barrier(mem_flags::mem_threadgroup);
         }
         return;
     }

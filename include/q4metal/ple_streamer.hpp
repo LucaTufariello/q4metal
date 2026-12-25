@@ -4,6 +4,7 @@
 #include "q4metal/gguf.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,7 @@ struct PleStats {
     uint64_t total_row_lookups = 0;
     uint64_t cache_hits = 0;
     uint64_t nvme_reads = 0;
+    uint64_t io_errors = 0;
     double total_wait_ms = 0.0;
     double total_io_ms = 0.0;
 };
@@ -127,6 +129,9 @@ private:
     uint64_t stat_lookups_ = 0;
     uint64_t stat_hits_ = 0;
     uint64_t stat_reads_ = 0;
+    std::atomic<uint64_t> stat_io_errors_{0};
+    std::atomic<bool> logged_io_error_{false};
+    std::chrono::steady_clock::time_point batch_start_{};
     double stat_wait_ms_ = 0.0;
     double stat_io_ms_ = 0.0;
 };

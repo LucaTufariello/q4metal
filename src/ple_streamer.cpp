@@ -1,7 +1,9 @@
 #include "q4metal/ple_streamer.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <unistd.h>
 
@@ -235,6 +237,7 @@ void PleStreamer::prefetch_batch_async(const int32_t* tokens,
     next_read_idx_.store(0, std::memory_order_relaxed);
     completed_reads_.store(0, std::memory_order_relaxed);
     in_flight_ = true;
+    batch_start_ = std::chrono::steady_clock::now();
 
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -279,13 +282,33 @@ void PleStreamer::worker_loop(int /*worker_id*/) {
             if (idx >= n) break;
             const auto& pr = pending_reads_[idx];
             off_t off = static_cast<off_t>(table_file_offset_ + pr.row_idx * 72ULL);
-            ssize_t r = ::pread(fd_, pr.dst, 72, off);
-            if (r != 72) {
+            size_t got = 0;
+            bool ok = true;
+            while (got < 72) {
+                ssize_t r = ::pread(fd_, pr.dst + got, 72 - got, off + static_cast<off_t>(got));
+                if (r > 0) {
+                    got += static_cast<size_t>(r);
+                } else if (r < 0 && errno == EINTR) {
+                    continue;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) {
                 std::memset(pr.dst, 0, 72);
+                stat_io_errors_.fetch_add(1, std::memory_order_relaxed);
+                if (!logged_io_error_.exchange(true, std::memory_order_relaxed)) {
+                    std::fprintf(stderr, "[q4metal] PLE pread failed at row %llu (errno=%d)\n",
+                                 static_cast<unsigned long long>(pr.row_idx), errno);
+                }
             }
             size_t done = completed_reads_.fetch_add(1, std::memory_order_acq_rel) + 1;
             if (done == n) {
+                auto t_done = std::chrono::steady_clock::now();
+                double batch_ms = std::chrono::duration<double, std::milli>(t_done - batch_start_).count();
                 std::lock_guard<std::mutex> lk(mu_);
+                stat_io_ms_ += batch_ms;
                 cv_done_.notify_one();
             }
         }
@@ -298,6 +321,7 @@ PleStats PleStreamer::stats() const {
         stat_lookups_,
         stat_hits_,
         stat_reads_,
+        stat_io_errors_.load(std::memory_order_relaxed),
         stat_wait_ms_,
         stat_io_ms_,
     };
@@ -308,6 +332,8 @@ void PleStreamer::reset_stats() {
     stat_lookups_ = 0;
     stat_hits_ = 0;
     stat_reads_ = 0;
+    stat_io_errors_.store(0, std::memory_order_relaxed);
+    logged_io_error_.store(false, std::memory_order_relaxed);
     stat_wait_ms_ = 0.0;
     stat_io_ms_ = 0.0;
 }

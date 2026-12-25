@@ -49,6 +49,8 @@ void print_usage() {
         "  --ctx-size <n>              Max QSA context size (default: 65536)\n"
         "  --mtp-max <0..3>            Max MTP draft tokens (default: 1; 0 disables MTP)\n"
         "  --no-adaptive-mtp           Keep fixed MTP draft length instead of adaptive\n"
+        "  --draft-head <q4_0|q8_0>    MTP draft LM head quant (default: q4_0)\n"
+        "  --bn16-max-tok <n>          Use BN=16 grouped MoE GU when n_tok <= n (default: 0)\n"
         "  --reasoning-budget <n>      Max tokens inside <think> (default: 16384; -1 unlimited)\n"
         "  --preserve-reasoning        Keep past assistant <think> blocks in history\n"
         "  --no-reasoning-preserve     Drop past assistant <think> blocks (default)\n"
@@ -122,6 +124,15 @@ int main(int argc, char** argv) {
         else if (a == "--ctx-size" && next_val(v)) lopts.max_ctx = std::atoi(v.c_str());
         else if (a == "--mtp-max" && next_val(v)) scfg.mtp_draft_max = std::atoi(v.c_str());
         else if (a == "--no-adaptive-mtp") scfg.adaptive_mtp = false;
+        else if (a == "--draft-head" && next_val(v)) {
+            if (v == "q4_0") lopts.use_q4_draft_head = true;
+            else if (v == "q8_0") lopts.use_q4_draft_head = false;
+            else {
+                std::fprintf(stderr, "Invalid --draft-head value: %s (expected q4_0 or q8_0)\n", v.c_str());
+                return 1;
+            }
+        }
+        else if (a == "--bn16-max-tok" && next_val(v)) lopts.grouped_gu_bn16_max_tok = std::atoi(v.c_str());
         else if (a == "--reasoning-budget" && next_val(v)) scfg.reasoning_budget = std::atoi(v.c_str());
         else if (a == "--preserve-reasoning") scfg.preserve_reasoning = true;
         else if (a == "--no-reasoning-preserve") scfg.preserve_reasoning = false;
@@ -142,6 +153,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Error: -m <shard1.gguf> is required.\n");
         return 1;
     }
+    lopts.enable_mtp = (scfg.mtp_draft_max > 0);
 
     q4metal::Qwen4ExpModel model;
     std::string err;

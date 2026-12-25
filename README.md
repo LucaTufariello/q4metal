@@ -75,6 +75,8 @@ This builds `build/q4metal`, `build/q4metal.metallib` (when the Metal toolchain 
 | `--ctx-size <n>` | `65536` | Max QSA context size |
 | `--mtp-max <0..3>` | `1` | Max MTP draft tokens (`0` disables MTP) |
 | `--no-adaptive-mtp` | off | Keep fixed MTP draft length instead of adaptive |
+| `--draft-head <q4_0\|q8_0>` | `q4_0` | MTP draft LM head quant (`q8_0` frees 286 MB; exact draft head) |
+| `--bn16-max-tok <n>` | `0` | Use `BN=16` grouped MoE GU when `n_tok <= n` (`0` = always `BN=32`) |
 | `--reasoning-budget <n>` | `16384` | Max tokens inside `<think>` (`-1` for unlimited) |
 | `--preserve-reasoning` | off | Keep past assistant `<think>` blocks in history |
 | `--no-reasoning-preserve` | on | Drop past assistant `<think>` blocks |
@@ -111,8 +113,9 @@ Individual tests can also be invoked directly:
 | `test_tokenizer` | Token IDs vs `/opt/homebrew/bin/llama-tokenize` and chat template |
 | `test_ple_streamer` | Byte-exact NVMe reads, cold read latency, warm LRU cache hits |
 | `test_metal_memory` | Fits weight tensors + 64K hybrid state cache in the GPU working set |
-| `test_kernels` | Compiles all 36 Metal pipelines and checks outputs against CPU references |
+| `test_kernels` | Compiles active Metal pipelines and checks outputs against CPU references |
 | `test_parity` | Greedy token parity across MTP off, MTP = 1, and MTP = 2 |
+| `test_synthetic` | Self-contained (no model needed) checkpoint & GPU kernel parity/microbenchmarks |
 
 ## Repository Layout
 

@@ -16,6 +16,7 @@ struct GenerateConfig {
     bool adaptive_mtp = true;        // Dynamically adjusts K based on rolling acceptance rate
     std::vector<int32_t> stop_tokens;
     SamplingParams sampling;
+    const float* prev_mtp_h = nullptr;  // Optional trunk hidden state at seq_len - 1 when resuming checkpoint
 };
 
 struct GenerateStats {
@@ -34,6 +35,8 @@ struct GenerateStats {
 
 // Callback invoked for each newly committed generated token. Return false to abort early.
 using TokenCallback = std::function<bool(int32_t token_id)>;
+// Callback invoked right after prompt prefill completes (seq_len, h_nextn_last, prev_m2, prev_m1).
+using PrefillCallback = std::function<void(int32_t seq_len, const float* h_last, int32_t prev_m2, int32_t prev_m1)>;
 
 class SpeculativeDecoder {
 public:
@@ -46,7 +49,8 @@ public:
                   std::vector<int32_t>& generated_out,
                   GenerateStats& stats_out,
                   const TokenCallback& on_token = nullptr,
-                  std::string* err_out = nullptr);
+                  std::string* err_out = nullptr,
+                  const PrefillCallback& on_prefill_done = nullptr);
 
 private:
     Qwen4ExpModel& model_;

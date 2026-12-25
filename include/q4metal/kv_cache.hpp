@@ -54,11 +54,15 @@ public:
     // QSA KV entries beyond `new_seq_len` are logically discarded at zero cost.
     void commit_speculative(int32_t committed_slot, int32_t new_seq_len);
 
-    // Saves a lightweight turn-boundary checkpoint (for OpenCode multi-turn prefix reuse).
-    bool save_checkpoint(int32_t token_pos);
-    // Restores the saved turn-boundary checkpoint if token_pos matches.
-    bool restore_checkpoint(int32_t expected_token_pos);
-    int32_t checkpoint_pos() const { return checkpoint_pos_; }
+    // Saves a turn-boundary checkpoint (ckpt_idx: 0 = turn-end, 1 = prompt-end for
+    // --no-reasoning-preserve prefix reuse). Optionally records last_h [hc * hidden]
+    // for exact blk.40 MTP KV sync on resume.
+    bool save_checkpoint(int32_t token_pos, const float* last_h = nullptr, int32_t ckpt_idx = 0);
+    // Restores the saved checkpoint if token_pos matches.
+    bool restore_checkpoint(int32_t expected_token_pos, int32_t ckpt_idx = 0);
+    void invalidate_checkpoints();
+    int32_t checkpoint_pos(int32_t ckpt_idx = 0) const;
+    const float* checkpoint_last_h(int32_t ckpt_idx = 0) const;
 
     // Layer index mapping helpers (layer_idx in [0..40])
     int32_t deltanet_index(int32_t layer_idx) const;  // returns [0..29] or -1
@@ -118,12 +122,18 @@ private:
     MetalBuffer qsa_idx_k_;
     MetalBuffer qsa_idx_tail_;
 
-    // Turn-boundary checkpoint (CPU host copy for OpenCode multi-turn reuse, ~66 MB)
-    std::vector<uint8_t> checkpoint_dn_state_;
-    std::vector<uint8_t> checkpoint_dn_conv_;
-    std::vector<uint8_t> checkpoint_ple_conv_;
-    std::vector<uint8_t> checkpoint_idx_tail_;
-    int32_t checkpoint_pos_ = -1;
+    // Turn-boundary checkpoints (CPU host copy for OpenCode multi-turn reuse, ~66 MB/slot).
+    // Slot 0: turn-end; Slot 1: prompt-end (used when --no-reasoning-preserve strips <think>).
+    struct StateCheckpoint {
+        std::vector<uint8_t> dn_state;
+        std::vector<uint8_t> dn_conv;
+        std::vector<uint8_t> ple_conv;
+        std::vector<uint8_t> idx_tail;
+        std::vector<float> last_h;
+        int32_t pos = -1;
+    };
+    StateCheckpoint checkpoints_[2];
+    size_t hc_hidden_dim_ = 0;
 
     HybridStateFootprint footprint_{};
 };

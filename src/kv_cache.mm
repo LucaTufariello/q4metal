@@ -21,7 +21,8 @@ bool HybridStateCache::init(MetalContext& ctx,
     num_state_slots_ = num_state_slots;
     seq_len_ = 0;
     active_slot_ = 0;
-    checkpoint_pos_ = -1;
+    invalidate_checkpoints();
+    hc_hidden_dim_ = static_cast<size_t>(cfg.hc_count) * static_cast<size_t>(cfg.embedding_length);
 
     const int32_t n_layers = cfg.block_count;
     layer_to_dn_.assign(static_cast<size_t>(n_layers), -1);
@@ -104,11 +105,7 @@ void HybridStateCache::release() {
         ctx_->free_buffer(qsa_idx_k_);
         ctx_->free_buffer(qsa_idx_tail_);
     }
-    checkpoint_dn_state_.clear();
-    checkpoint_dn_conv_.clear();
-    checkpoint_ple_conv_.clear();
-    checkpoint_idx_tail_.clear();
-    checkpoint_pos_ = -1;
+    invalidate_checkpoints();
     seq_len_ = 0;
     active_slot_ = 0;
 }
@@ -127,42 +124,86 @@ void HybridStateCache::commit_speculative(int32_t committed_slot, int32_t new_se
     seq_len_ = new_seq_len;
 }
 
-bool HybridStateCache::save_checkpoint(int32_t token_pos) {
+void HybridStateCache::invalidate_checkpoints() {
+    for (auto& ck : checkpoints_) {
+        ck.dn_state.clear();
+        ck.dn_conv.clear();
+        ck.ple_conv.clear();
+        ck.idx_tail.clear();
+        ck.last_h.clear();
+        ck.pos = -1;
+    }
+}
+
+int32_t HybridStateCache::checkpoint_pos(int32_t ckpt_idx) const {
+    if (ckpt_idx < 0 || ckpt_idx >= 2) return -1;
+    return checkpoints_[ckpt_idx].pos;
+}
+
+const float* HybridStateCache::checkpoint_last_h(int32_t ckpt_idx) const {
+    if (ckpt_idx < 0 || ckpt_idx >= 2 || checkpoints_[ckpt_idx].last_h.empty()) return nullptr;
+    return checkpoints_[ckpt_idx].last_h.data();
+}
+
+bool HybridStateCache::save_checkpoint(int32_t token_pos, const float* last_h, int32_t ckpt_idx) {
+    if (ckpt_idx < 0 || ckpt_idx >= 2) return false;
     if (!deltanet_state_.contents || active_slot_ < 0 || active_slot_ >= num_state_slots_) return false;
     const size_t dn_slot_bytes = static_cast<size_t>(num_deltanet_) * dn_state_per_layer_;
     const size_t conv_slot_bytes = static_cast<size_t>(num_deltanet_) * dn_conv_per_layer_;
     const size_t tail_slot_bytes = static_cast<size_t>(num_qsa_) * qsa_idx_tail_per_layer_;
 
-    checkpoint_dn_state_.resize(dn_slot_bytes);
-    checkpoint_dn_conv_.resize(conv_slot_bytes);
-    checkpoint_ple_conv_.resize(ple_conv_per_slot_);
-    checkpoint_idx_tail_.resize(tail_slot_bytes);
+    StateCheckpoint& ck = checkpoints_[ckpt_idx];
+    ck.dn_state.resize(dn_slot_bytes);
+    ck.dn_conv.resize(conv_slot_bytes);
+    ck.ple_conv.resize(ple_conv_per_slot_);
+    ck.idx_tail.resize(tail_slot_bytes);
 
-    std::memcpy(checkpoint_dn_state_.data(),
+    std::memcpy(ck.dn_state.data(),
                 static_cast<const uint8_t*>(deltanet_state_.contents) + static_cast<size_t>(active_slot_) * dn_slot_bytes,
                 dn_slot_bytes);
-    std::memcpy(checkpoint_dn_conv_.data(),
+    std::memcpy(ck.dn_conv.data(),
                 static_cast<const uint8_t*>(deltanet_conv_.contents) + static_cast<size_t>(active_slot_) * conv_slot_bytes,
                 conv_slot_bytes);
-    std::memcpy(checkpoint_ple_conv_.data(),
+    std::memcpy(ck.ple_conv.data(),
                 static_cast<const uint8_t*>(ple_conv_.contents) + static_cast<size_t>(active_slot_) * ple_conv_per_slot_,
                 ple_conv_per_slot_);
-    std::memcpy(checkpoint_idx_tail_.data(),
-                static_cast<const uint8_t*>(qsa_idx_tail_.contents) + static_cast<size_t>(active_slot_) * tail_slot_bytes,
-                tail_slot_bytes);
-    checkpoint_pos_ = token_pos;
+
+    // Backbone QSA layers live in active_slot_, while blk.40 MTP always uses slot 0!
+    if (num_qsa_ > 0) {
+        const uint8_t* tail_base = static_cast<const uint8_t*>(qsa_idx_tail_.contents);
+        const size_t backbone_tail_bytes = (num_qsa_ > 1)
+                                               ? static_cast<size_t>(num_qsa_ - 1) * qsa_idx_tail_per_layer_
+                                               : 0;
+        if (backbone_tail_bytes > 0) {
+            std::memcpy(ck.idx_tail.data(),
+                        tail_base + static_cast<size_t>(active_slot_) * tail_slot_bytes,
+                        backbone_tail_bytes);
+        }
+        std::memcpy(ck.idx_tail.data() + backbone_tail_bytes,
+                    tail_base + backbone_tail_bytes,  // slot 0, last QSA layer (blk.40 MTP)
+                    qsa_idx_tail_per_layer_);
+    }
+
+    if (last_h && hc_hidden_dim_ > 0) {
+        ck.last_h.assign(last_h, last_h + hc_hidden_dim_);
+    } else {
+        ck.last_h.clear();
+    }
+    ck.pos = token_pos;
     return true;
 }
 
-bool HybridStateCache::restore_checkpoint(int32_t expected_token_pos) {
-    if (checkpoint_pos_ != expected_token_pos || checkpoint_dn_state_.empty()) return false;
+bool HybridStateCache::restore_checkpoint(int32_t expected_token_pos, int32_t ckpt_idx) {
+    if (ckpt_idx < 0 || ckpt_idx >= 2) return false;
+    const StateCheckpoint& ck = checkpoints_[ckpt_idx];
+    if (ck.pos != expected_token_pos || ck.dn_state.empty()) return false;
     active_slot_ = 0;
     seq_len_ = expected_token_pos;
 
-    std::memcpy(deltanet_state_.contents, checkpoint_dn_state_.data(), checkpoint_dn_state_.size());
-    std::memcpy(deltanet_conv_.contents,  checkpoint_dn_conv_.data(),  checkpoint_dn_conv_.size());
-    std::memcpy(ple_conv_.contents,       checkpoint_ple_conv_.data(), checkpoint_ple_conv_.size());
-    std::memcpy(qsa_idx_tail_.contents,   checkpoint_idx_tail_.data(), checkpoint_idx_tail_.size());
+    std::memcpy(deltanet_state_.contents, ck.dn_state.data(), ck.dn_state.size());
+    std::memcpy(deltanet_conv_.contents,  ck.dn_conv.data(),  ck.dn_conv.size());
+    std::memcpy(ple_conv_.contents,       ck.ple_conv.data(), ck.ple_conv.size());
+    std::memcpy(qsa_idx_tail_.contents,   ck.idx_tail.data(), ck.idx_tail.size());
     return true;
 }
 

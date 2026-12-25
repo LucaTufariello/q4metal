@@ -40,7 +40,8 @@ bool SpeculativeDecoder::generate(const std::vector<int32_t>& prompt_tokens,
                                   std::vector<int32_t>& generated_out,
                                   GenerateStats& stats_out,
                                   const TokenCallback& on_token,
-                                  std::string* err_out) {
+                                  std::string* err_out,
+                                  const PrefillCallback& on_prefill_done) {
     generated_out.clear();
     stats_out = GenerateStats{};
     if (prompt_tokens.empty()) {
@@ -60,12 +61,16 @@ bool SpeculativeDecoder::generate(const std::vector<int32_t>& prompt_tokens,
     // 1. Prefill prompt
     auto t_pf0 = std::chrono::steady_clock::now();
     ForwardResult pf_out{};
-    if (!model_.prefill(prompt_tokens, /*sync_mtp_kv=*/use_mtp, pf_out, err_out)) {
+    if (!model_.prefill(prompt_tokens, /*sync_mtp_kv=*/use_mtp, pf_out, err_out, cfg.prev_mtp_h)) {
         return false;
     }
     auto t_pf1 = std::chrono::steady_clock::now();
     stats_out.prompt_tokens = static_cast<int32_t>(prompt_tokens.size());
     stats_out.prefill_ms = std::chrono::duration<double, std::milli>(t_pf1 - t_pf0).count();
+    model_.set_last_trunk_h(pf_out.h_nextn);
+    if (on_prefill_done) {
+        on_prefill_done(model_.kv_cache().seq_len(), pf_out.h_nextn, model_.prev_m2(), model_.prev_m1());
+    }
 
     // Save trunk hidden state of the final prompt token (for MTP)
     std::vector<float> pending_mtp_h;
@@ -93,6 +98,7 @@ bool SpeculativeDecoder::generate(const std::vector<int32_t>& prompt_tokens,
             if (!model_.forward_backbone(&cur_tok, 1, false, /*logits_last_only=*/true, dec_out, err_out)) {
                 return false;
             }
+            model_.set_last_trunk_h(dec_out.h_nextn);
             ++stats_out.decode_steps;
             cur_tok = sampler.sample(dec_out.logits, vocab_size);
             generated_out.push_back(cur_tok);
@@ -124,6 +130,7 @@ bool SpeculativeDecoder::generate(const std::vector<int32_t>& prompt_tokens,
                 // Final single token (or context boundary): plain backbone step
                 ForwardResult dec_out{};
                 if (!model_.forward_backbone(&cur_tok, 1, false, true, dec_out, err_out)) return false;
+                model_.set_last_trunk_h(dec_out.h_nextn);
                 ++stats_out.decode_steps;
                 cur_tok = sampler.sample(dec_out.logits, vocab_size);
                 generated_out.push_back(cur_tok);
@@ -280,6 +287,7 @@ bool SpeculativeDecoder::generate(const std::vector<int32_t>& prompt_tokens,
                 new_m1 = batch[i];
             }
             model_.commit_speculative(ver_out.out_slots[accepted], base_seq_len + n_consumed, new_m2, new_m1);
+            model_.set_last_trunk_h(ver_out.h_nextn + static_cast<size_t>(accepted) * HCD);
 
             // Emit accepted draft tokens + bonus token
             bool abort = false;
