@@ -62,9 +62,12 @@ int main(int argc, char** argv) {
     const auto* out_w = model.find_tensor("output.weight");
     const auto* mtp_eh = model.find_tensor("blk.40.nextn.eh_proj.weight");
     const auto* ple_w = model.find_tensor("per_layer_token_embd.weight");
-    CHECK(out_w && out_w->shard_idx == 0 && out_w->type == q4metal::GgmlType::Q8_0);
-    CHECK(mtp_eh && mtp_eh->shard_idx == 0 && mtp_eh->type == q4metal::GgmlType::Q8_0);
-    CHECK(ple_w && ple_w->shard_idx == 1 && ple_w->type == q4metal::GgmlType::Q4_0);
+    CHECK(out_w && out_w->shard_idx == 0 &&
+          (out_w->type == q4metal::GgmlType::Q8_0 || out_w->type == q4metal::GgmlType::Q6_K));
+    CHECK(mtp_eh && mtp_eh->shard_idx == 0 &&
+          (mtp_eh->type == q4metal::GgmlType::Q8_0 || mtp_eh->type == q4metal::GgmlType::Q4_K));
+    CHECK(ple_w && ple_w->shard_idx == 1 &&
+          (ple_w->type == q4metal::GgmlType::Q4_0 || ple_w->type == q4metal::GgmlType::IQ4_NL));
     CHECK(ple_w->dims[0] == 128 && ple_w->dims[1] == 160003584);
     CHECK(model.tensor_data(*ple_w) == nullptr);  // Must NOT be mmap'd
 

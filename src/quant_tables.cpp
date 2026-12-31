@@ -123,6 +123,18 @@ void dequantize_row_q4_0(const BlockQ4_0* src, float* dst, int64_t n) {
     }
 }
 
+void dequantize_row_iq4_nl(const BlockIQ4_NL* src, float* dst, int64_t n) {
+    const int64_t nb = n / QK4_0;
+    for (int64_t i = 0; i < nb; ++i) {
+        const float d = fp16_to_fp32(src[i].d);
+        float* y = dst + i * QK4_0;
+        for (int j = 0; j < QK4_0 / 2; ++j) {
+            y[j]             = d * static_cast<float>(kValuesIQ4NL[src[i].qs[j] & 0x0F]);
+            y[j + QK4_0 / 2] = d * static_cast<float>(kValuesIQ4NL[src[i].qs[j] >> 4]);
+        }
+    }
+}
+
 void dequantize_row_q8_0(const BlockQ8_0* src, float* dst, int64_t n) {
     const int64_t nb = n / QK8_0;
     for (int64_t i = 0; i < nb; ++i) {
@@ -167,6 +179,35 @@ void dequantize_row_q4_K(const BlockQ4_K* src, float* dst, int64_t n) {
             for (int l = 0; l < 32; ++l) *y++ = d2 * (q[l] >> 4)  - m2;
             q += 32;
             is += 2;
+        }
+    }
+}
+
+void dequantize_row_q6_K(const BlockQ6_K* src, float* dst, int64_t n) {
+    const int64_t nb = n / QK_K;
+    float* y = dst;
+    for (int64_t i = 0; i < nb; ++i) {
+        const float d = fp16_to_fp32(src[i].d);
+        const uint8_t* ql = src[i].ql;
+        const uint8_t* qh = src[i].qh;
+        const int8_t*  sc = src[i].scales;
+
+        for (int n_half = 0; n_half < QK_K; n_half += 128) {
+            for (int l = 0; l < 32; ++l) {
+                const int is = l / 16;
+                const int8_t q1 = static_cast<int8_t>((ql[l +  0] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
+                const int8_t q2 = static_cast<int8_t>((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
+                const int8_t q3 = static_cast<int8_t>((ql[l +  0] >>  4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+                const int8_t q4 = static_cast<int8_t>((ql[l + 32] >>  4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+                y[l +  0] = d * sc[is + 0] * q1;
+                y[l + 32] = d * sc[is + 2] * q2;
+                y[l + 64] = d * sc[is + 4] * q3;
+                y[l + 96] = d * sc[is + 6] * q4;
+            }
+            y  += 128;
+            ql += 64;
+            qh += 32;
+            sc += 8;
         }
     }
 }
@@ -251,11 +292,17 @@ bool dequantize_row(GgmlType type, const void* src, float* dst, int64_t n) {
         case GgmlType::Q4_0:
             dequantize_row_q4_0(static_cast<const BlockQ4_0*>(src), dst, n);
             return true;
+        case GgmlType::IQ4_NL:
+            dequantize_row_iq4_nl(static_cast<const BlockIQ4_NL*>(src), dst, n);
+            return true;
         case GgmlType::Q8_0:
             dequantize_row_q8_0(static_cast<const BlockQ8_0*>(src), dst, n);
             return true;
         case GgmlType::Q4_K:
             dequantize_row_q4_K(static_cast<const BlockQ4_K*>(src), dst, n);
+            return true;
+        case GgmlType::Q6_K:
+            dequantize_row_q6_K(static_cast<const BlockQ6_K*>(src), dst, n);
             return true;
         case GgmlType::IQ4_XS:
             dequantize_row_iq4_xs(static_cast<const BlockIQ4_XS*>(src), dst, n);

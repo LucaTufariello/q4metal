@@ -26,6 +26,20 @@ struct BlockQ8_0 {
 };
 static_assert(sizeof(BlockQ8_0) == 34, "BlockQ8_0 must be 34 bytes");
 
+struct BlockIQ4_NL {
+    uint16_t d;                  // fp16 scale
+    uint8_t  qs[QK4_0 / 2];      // 16 bytes -> 32 4-bit non-linear indices
+};
+static_assert(sizeof(BlockIQ4_NL) == 18, "BlockIQ4_NL must be 18 bytes");
+
+struct BlockQ6_K {
+    uint8_t  ql[QK_K / 2];       // 128 bytes: lower 4 bits of quants
+    uint8_t  qh[QK_K / 4];       // 64 bytes: upper 2 bits of quants
+    int8_t   scales[QK_K / 16];  // 16 bytes: signed 8-bit sub-block scales
+    uint16_t d;                  // fp16 super-block scale
+};
+static_assert(sizeof(BlockQ6_K) == 210, "BlockQ6_K must be 210 bytes");
+
 struct BlockQ4_K {
     uint16_t d;                  // fp16 super-block scale
     uint16_t dmin;               // fp16 super-block min
@@ -66,8 +80,10 @@ float bf16_to_fp32(uint16_t b);
 void dequantize_row_f16(const uint16_t* src, float* dst, int64_t n);
 void dequantize_row_bf16(const uint16_t* src, float* dst, int64_t n);
 void dequantize_row_q4_0(const BlockQ4_0* src, float* dst, int64_t n);
+void dequantize_row_iq4_nl(const BlockIQ4_NL* src, float* dst, int64_t n);
 void dequantize_row_q8_0(const BlockQ8_0* src, float* dst, int64_t n);
 void dequantize_row_q4_K(const BlockQ4_K* src, float* dst, int64_t n);
+void dequantize_row_q6_K(const BlockQ6_K* src, float* dst, int64_t n);
 void dequantize_row_iq4_xs(const BlockIQ4_XS* src, float* dst, int64_t n);
 void dequantize_row_iq3_s(const BlockIQ3_S* src, float* dst, int64_t n);
 

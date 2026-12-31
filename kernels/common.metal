@@ -19,6 +19,18 @@ struct block_q8_0 {
     int8_t qs[QK8_0];
 };
 
+struct block_iq4_nl {
+    half    d;
+    uint8_t qs[QK4_0 / 2];
+};
+
+struct block_q6_K {
+    uint8_t ql[QK_K / 2];
+    uint8_t qh[QK_K / 4];
+    int8_t  scales[QK_K / 16];
+    half    d;
+};
+
 struct block_q4_K {
     half    d;
     half    dmin;
@@ -139,6 +151,20 @@ inline void get_scale_min_k4(uint j, device const uint8_t* q, thread uint8_t& d,
     }
 }
 
+inline void get_scale_min_k4_u3(uint j, uint3 s3, thread uint8_t& d, thread uint8_t& m) {
+    if (j < 4u) {
+        d = (s3.x >> (j * 8u)) & 63u;
+        m = (s3.y >> (j * 8u)) & 63u;
+    } else {
+        uint jj = j - 4u;
+        uint b_hi = (s3.z >> (jj * 8u)) & 0xFFu;
+        uint b_lo = (s3.x >> (jj * 8u)) & 0xFFu;
+        uint b_mi = (s3.y >> (jj * 8u)) & 0xFFu;
+        d = (b_hi & 0xFu) | ((b_lo >> 6) << 4);
+        m = (b_hi >> 4)   | ((b_mi >> 6) << 4);
+    }
+}
+
 // ============================================================================
 // Reusable 32-thread SIMDgroup dot-product primitives (exact GGML layouts)
 // Each SIMDgroup computes dot(weight_row[0..ne0-1], x[0..ne0-1]) for 1..4 tokens!
@@ -198,6 +224,21 @@ inline void dot_q8_0_row_b4(
 // Q4_K: 256 elems/super-block. Exact 32-lane mapping:
 //   ib = lane >> 2 (0..7: 8 sub-blocks of 32 elems)
 //   il = lane & 3  (0..3: 8 elems per lane inside sub-block ib)
+// block_q4_K is 144 bytes (16-byte aligned) and qs is at +16 -> uint2/uint4 aligned!
+inline void unpack_q4_K_16_half(
+    device const block_q4_K* blk,
+    half d1, half m1,
+    uint ib, uint a_half,
+    threadgroup half4* dst) {
+    const uint4 qv = *reinterpret_cast<device const uint4*>(
+        blk->qs + (ib >> 1) * 32u + a_half * 16u);
+    const uint sh = (ib & 1u) ? 4u : 0u;
+    dst[0] = fma(half4(as_type<uchar4>((qv.x >> sh) & 0x0F0F0F0Fu)), d1, -m1);
+    dst[1] = fma(half4(as_type<uchar4>((qv.y >> sh) & 0x0F0F0F0Fu)), d1, -m1);
+    dst[2] = fma(half4(as_type<uchar4>((qv.z >> sh) & 0x0F0F0F0Fu)), d1, -m1);
+    dst[3] = fma(half4(as_type<uchar4>((qv.w >> sh) & 0x0F0F0F0Fu)), d1, -m1);
+}
+
 inline void dot_q4_K_row_b4(
     device const block_q4_K* row_blocks,
     device const float* x_base,
@@ -210,9 +251,9 @@ inline void dot_q4_K_row_b4(
     const uint ib = lane >> 2;        // 0..7
     const uint il = lane & 3;         // 0..3
     const uint pair_idx = ib >> 1;    // 0..3 (which 64-elem chunk)
-    const uint is_hi = ib & 1;        // 0 = low nibble (first 32), 1 = high nibble (second 32)
-    const uint q_off = pair_idx * 32 + il * 8;
-    const uint elem_off = ib * 32 + il * 8;
+    const uint sh = (ib & 1u) ? 4u : 0u;
+    const uint q_off = pair_idx * 32u + il * 8u;
+    const uint elem_off = ib * 32u + il * 8u;
 
     for (uint b_idx = 0; b_idx < n_blocks; ++b_idx) {
         device const block_q4_K* blk = row_blocks + b_idx;
@@ -221,22 +262,60 @@ inline void dot_q4_K_row_b4(
         const float d1 = float(blk->d) * float(sc);
         const float m1 = float(blk->dmin) * float(m);
 
-        float4 w0, w1;
-        device const uint8_t* qp = blk->qs + q_off;
-        if (is_hi == 0) {
-            w0 = float4(qp[0] & 0xF, qp[1] & 0xF, qp[2] & 0xF, qp[3] & 0xF);
-            w1 = float4(qp[4] & 0xF, qp[5] & 0xF, qp[6] & 0xF, qp[7] & 0xF);
-        } else {
-            w0 = float4(qp[0] >> 4, qp[1] >> 4, qp[2] >> 4, qp[3] >> 4);
-            w1 = float4(qp[4] >> 4, qp[5] >> 4, qp[6] >> 4, qp[7] >> 4);
-        }
-        w0 = fma(w0, d1, -m1);
-        w1 = fma(w1, d1, -m1);
+        const uint2 q64 = *reinterpret_cast<device const uint2*>(blk->qs + q_off);
+        const float4 q0 = float4((q64.x >> sh) & 0xFu, (q64.x >> (sh + 8u)) & 0xFu,
+                                 (q64.x >> (sh + 16u)) & 0xFu, (q64.x >> (sh + 24u)) & 0xFu);
+        const float4 q1 = float4((q64.y >> sh) & 0xFu, (q64.y >> (sh + 8u)) & 0xFu,
+                                 (q64.y >> (sh + 16u)) & 0xFu, (q64.y >> (sh + 24u)) & 0xFu);
 
-        const uint x_off = b_idx * 256 + elem_off;
+        const uint x_off = b_idx * 256u + elem_off;
         for (uint b = 0; b < B; ++b) {
             device const float4* xv = reinterpret_cast<device const float4*>(x_base + b * x_stride + x_off);
-            acc[b] += dot(w0, xv[0]) + dot(w1, xv[1]);
+            const float4 x0 = xv[0];
+            const float4 x1 = xv[1];
+            const float4 xs = x0 + x1;
+            const float sx = (xs.x + xs.y) + (xs.z + xs.w);
+            acc[b] = fma(d1, dot(q0, x0) + dot(q1, x1), fma(-m1, sx, acc[b]));
+        }
+    }
+    for (uint b = 0; b < B; ++b) {
+        acc[b] = simd_sum(acc[b]);
+    }
+}
+
+// Q6_K: 256 elems/super-block (210 bytes -> 2-byte aligned, NEVER uint*/uint4* aligned!).
+// Coalesced 32-lane mapping: lane handles elements l, l+32, l+64, l+96 in each 128-elem half.
+inline void dot_q6_K_row_b4(
+    device const block_q6_K* row_blocks,
+    device const float* x_base,
+    uint n_blocks,
+    uint x_stride,
+    uint B,
+    uint lane,
+    thread float acc[4]) {
+    acc[0] = 0.0f; acc[1] = 0.0f; acc[2] = 0.0f; acc[3] = 0.0f;
+    const uint is = lane >> 4;  // 0 or 1
+
+    for (uint b_idx = 0; b_idx < n_blocks; ++b_idx) {
+        device const block_q6_K* blk = row_blocks + b_idx;
+        const float d = float(blk->d);
+        #pragma unroll
+        for (uint h = 0; h < 2; ++h) {
+            device const uint8_t* ql = blk->ql + h * 64u;
+            device const uint8_t* qh = blk->qh + h * 32u;
+            device const int8_t*  sc = blk->scales + h * 8u;
+            const uint ql0 = uint(ql[lane]);
+            const uint ql1 = uint(ql[lane + 32u]);
+            const uint qhv = uint(qh[lane]);
+            const float w0 = (d * float(sc[is + 0u])) * float(int((ql0 & 0xFu) | (((qhv >> 0u) & 3u) << 4)) - 32);
+            const float w1 = (d * float(sc[is + 2u])) * float(int((ql1 & 0xFu) | (((qhv >> 2u) & 3u) << 4)) - 32);
+            const float w2 = (d * float(sc[is + 4u])) * float(int((ql0 >>  4) | (((qhv >> 4u) & 3u) << 4)) - 32);
+            const float w3 = (d * float(sc[is + 6u])) * float(int((ql1 >>  4) | (((qhv >> 6u) & 3u) << 4)) - 32);
+            const uint x_off = b_idx * 256u + h * 128u + lane;
+            for (uint b = 0; b < B; ++b) {
+                device const float* xb = x_base + b * x_stride + x_off;
+                acc[b] = fma(w0, xb[0], fma(w1, xb[32], fma(w2, xb[64], fma(w3, xb[96], acc[b]))));
+            }
         }
     }
     for (uint b = 0; b < B; ++b) {

@@ -57,9 +57,14 @@ bool PleStreamer::init(const GgufModel& model,
     fd_ = shard.fd;
     table_file_offset_ = ple_t->file_offset;
     total_rows_ = ple_t->dims[1];
+    if (ple_t->type != GgmlType::Q4_0 && ple_t->type != GgmlType::IQ4_NL) {
+        if (err_out) *err_out = std::string("Unsupported PLE table quant type: ") + ggml_type_name(ple_t->type);
+        return false;
+    }
+    table_type_ = ple_t->type;
     row_bytes_ = ggml_row_bytes(ple_t->type, ple_t->dims[0]);
     if (row_bytes_ != 72) {
-        if (err_out) *err_out = "Expected 72-byte Q4_0 PLE rows, got " + std::to_string(row_bytes_);
+        if (err_out) *err_out = "Expected 72-byte Q4_0/IQ4_NL PLE rows, got " + std::to_string(row_bytes_);
         return false;
     }
 
@@ -226,13 +231,31 @@ void PleStreamer::prefetch_batch_async(const int32_t* tokens,
     }
 
     stat_tokens_ += static_cast<uint64_t>(count);
-    total_pending_ = pending_reads_.size();
-    stat_reads_ += total_pending_;
+    unique_reads_.clear();
+    dup_copies_.clear();
 
-    if (total_pending_ == 0) {
+    if (pending_reads_.empty()) {
+        total_pending_ = 0;
         in_flight_ = false;
         return;
     }
+
+    // Sort misses by ascending row_idx (NVMe LBA locality) and deduplicate identical rows
+    std::sort(pending_reads_.begin(), pending_reads_.end(),
+              [](const PendingRead& a, const PendingRead& b) { return a.row_idx < b.row_idx; });
+
+    unique_reads_.reserve(pending_reads_.size());
+    unique_reads_.push_back(pending_reads_[0]);
+    for (size_t i = 1; i < pending_reads_.size(); ++i) {
+        if (pending_reads_[i].row_idx == unique_reads_.back().row_idx) {
+            dup_copies_.push_back({unique_reads_.back().dst, pending_reads_[i].dst});
+        } else {
+            unique_reads_.push_back(pending_reads_[i]);
+        }
+    }
+
+    total_pending_ = unique_reads_.size();
+    stat_reads_ += total_pending_;
 
     next_read_idx_.store(0, std::memory_order_relaxed);
     completed_reads_.store(0, std::memory_order_relaxed);
@@ -259,8 +282,13 @@ void PleStreamer::wait_ready() {
     auto t1 = std::chrono::steady_clock::now();
     stat_wait_ms_ += std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-    // Insert newly fetched rows into hot-n-gram cache (lock-free, caller thread only)
-    for (const auto& pr : pending_reads_) {
+    // Fan out deduplicated rows to duplicate token/head slots
+    for (const auto& dc : dup_copies_) {
+        std::memcpy(dc.dst, dc.src, 72);
+    }
+
+    // Insert newly fetched unique rows into hot-n-gram cache (lock-free, caller thread only)
+    for (const auto& pr : unique_reads_) {
         cache_insert(pr.row_idx, pr.dst);
     }
     in_flight_ = false;
@@ -280,7 +308,7 @@ void PleStreamer::worker_loop(int /*worker_id*/) {
         for (;;) {
             size_t idx = next_read_idx_.fetch_add(1, std::memory_order_relaxed);
             if (idx >= n) break;
-            const auto& pr = pending_reads_[idx];
+            const auto& pr = unique_reads_[idx];
             off_t off = static_cast<off_t>(table_file_offset_ + pr.row_idx * 72ULL);
             size_t got = 0;
             bool ok = true;

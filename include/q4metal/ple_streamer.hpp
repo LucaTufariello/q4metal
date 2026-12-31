@@ -68,6 +68,7 @@ public:
     // True if NVMe worker threads are still reading; false if 100% satisfied from LRU cache!
     bool has_pending_io() const { return in_flight_; }
 
+    GgmlType table_type() const { return table_type_; }
     size_t row_bytes() const { return row_bytes_; }
     size_t bytes_per_token() const { return row_bytes_ * static_cast<size_t>(total_heads_); }
     PleStats stats() const;
@@ -91,6 +92,11 @@ private:
         uint8_t* dst;
     };
 
+    struct DupCopy {
+        const uint8_t* src;
+        uint8_t* dst;
+    };
+
     void worker_loop(int worker_id);
     bool cache_lookup(uint64_t row_idx, uint8_t* dst);
     void cache_insert(uint64_t row_idx, const uint8_t* src);
@@ -98,6 +104,7 @@ private:
     int fd_ = -1;
     uint64_t table_file_offset_ = 0;
     uint64_t total_rows_ = 0;
+    GgmlType table_type_ = GgmlType::Q4_0;
     size_t row_bytes_ = 72;
     int32_t total_heads_ = 16;
     int32_t heads_per_ngram_ = 8;
@@ -119,6 +126,8 @@ private:
     uint64_t job_epoch_ = 0;
 
     std::vector<PendingRead> pending_reads_;
+    std::vector<PendingRead> unique_reads_;
+    std::vector<DupCopy> dup_copies_;
     std::atomic<size_t> next_read_idx_{0};
     std::atomic<size_t> completed_reads_{0};
     size_t total_pending_ = 0;

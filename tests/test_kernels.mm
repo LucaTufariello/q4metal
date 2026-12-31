@@ -163,14 +163,98 @@ int main(int argc, char** argv) {
     CHECK(ctx.load_library(Q4METAL_METALLIB_PATH, "", &err));
     CHECK(ctx.bind_model_weights(model, &err));
 
-    // 1. Verify ALL 6 fused GEMV kernels on real Qwen4 tensors (both B=1 decode and B=4 MTP verify!)
+    auto find_tensor_of_type = [&](q4metal::GgmlType ty, const char* prefer_sub = nullptr) -> const char* {
+        if (prefer_sub) {
+            for (const auto& t : model.tensors()) {
+                if (t.shard_idx == 0 && t.type == ty && t.n_dims >= 2 && t.name != "token_embd.weight" &&
+                    t.name.find(prefer_sub) != std::string::npos) {
+                    return t.name.c_str();
+                }
+            }
+        }
+        for (const auto& t : model.tensors()) {
+            if (t.shard_idx == 0 && t.type == ty && t.n_dims >= 2 && t.name != "token_embd.weight") {
+                return t.name.c_str();
+            }
+        }
+        return nullptr;
+    };
+
+    // 1. Verify fused GEMV kernels on real Qwen4 tensors (both B=1 decode and B=4 MTP verify!)
     CHECK(test_gemv_format(ctx, model, "blk.0.ssm_out.weight",         "gemv_q8_0",    256, 1) == 0);
     CHECK(test_gemv_format(ctx, model, "blk.0.ssm_out.weight",         "gemv_q8_0_r2", 256, 4, true) == 0);
-    CHECK(test_gemv_format(ctx, model, "blk.0.ffn_down_exps.weight",   "gemv_q4_K",    256, 4) == 0);
-    CHECK(test_gemv_format(ctx, model, "blk.0.ffn_gate_exps.weight",   "gemv_iq4_xs",  256, 4) == 0);
-    CHECK(test_gemv_format(ctx, model, "blk.3.ffn_gate_exps.weight",   "gemv_iq3_s",   256, 4) == 0);
-    CHECK(test_gemv_format(ctx, model, "blk.3.indexer.q_proj.weight",  "gemv_bf16",    256, 4) == 0);
+    if (const char* t = find_tensor_of_type(q4metal::GgmlType::Q4_K, "ffn_down_exps")) {
+        CHECK(test_gemv_format(ctx, model, t, "gemv_q4_K",       256, 4) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_q4_K_r2_b1", 256, 1, true) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_q4_K_r2_b2", 256, 2, true) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_q4_K_r2_b3", 256, 3, true) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_q4_K_r2_b4", 256, 4, true) == 0);
+    }
+    if (const char* t = find_tensor_of_type(q4metal::GgmlType::Q6_K)) {
+        CHECK(test_gemv_format(ctx, model, t, "gemv_q6_K",       256, 4) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_q6_K_r2_b1", 256, 1, true) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_q6_K_r2_b2", 256, 2, true) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_q6_K_r2_b3", 256, 3, true) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_q6_K_r2_b4", 256, 4, true) == 0);
+    }
+    if (const char* t = find_tensor_of_type(q4metal::GgmlType::IQ4_XS, "ffn_gate_exps")) {
+        CHECK(test_gemv_format(ctx, model, t, "gemv_iq4_xs", 256, 4) == 0);
+    }
+    if (const char* t = find_tensor_of_type(q4metal::GgmlType::IQ3_S, "ffn_gate_exps")) {
+        CHECK(test_gemv_format(ctx, model, t, "gemv_iq3_s", 256, 4) == 0);
+    }
+    if (const char* t = find_tensor_of_type(q4metal::GgmlType::BF16, "indexer.q_proj")) {
+        CHECK(test_gemv_format(ctx, model, t, "gemv_bf16",       256, 4) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_bf16_r2_b1", 256, 1, true) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_bf16_r2_b2", 256, 2, true) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_bf16_r2_b3", 256, 3, true) == 0);
+        CHECK(test_gemv_format(ctx, model, t, "gemv_bf16_r2_b4", 256, 4, true) == 0);
+    }
     CHECK(test_gemv_format(ctx, model, "blk.0.ffn_gate_inp.weight",    "gemv_f32",     256, 4) == 0);
+
+    // 1b. Verify gemm_q4_K_sg (prefill 64x32) if a Q4_K tensor is present
+    if (const char* t = find_tensor_of_type(q4metal::GgmlType::Q4_K, "ffn_down_exps")) {
+        q4metal::TensorView tv{};
+        CHECK(ctx.get_tensor_view(t, tv));
+        const uint32_t ne0 = static_cast<uint32_t>(tv.info->dims[0]);
+        const uint32_t ne1 = 128;
+        const uint32_t B = 40;
+        auto x_buf = ctx.alloc_shared(size_t(B) * ne0 * sizeof(float));
+        auto y_buf = ctx.alloc_shared(size_t(B) * ne1 * sizeof(float));
+        fill_deterministic(static_cast<float*>(x_buf.contents), size_t(B) * ne0, 54321u);
+        GemvParams gp{ne0, ne1, B, 1.0f};
+        id<MTLCommandQueue> q = (id<MTLCommandQueue>)ctx.raw_queue();
+        @autoreleasepool {
+            id<MTLCommandBuffer> cb = [q commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            [enc setComputePipelineState:(id<MTLComputePipelineState>)ctx.get_pipeline("gemm_q4_K_sg")];
+            [enc setBuffer:(id<MTLBuffer>)tv.mtl_buffer offset:tv.offset atIndex:0];
+            [enc setBuffer:(id<MTLBuffer>)x_buf.handle offset:0 atIndex:1];
+            [enc setBuffer:(id<MTLBuffer>)y_buf.handle offset:0 atIndex:2];
+            [enc setBytes:&gp length:sizeof(gp) atIndex:3];
+            [enc dispatchThreadgroups:MTLSizeMake((ne1 + 63) / 64, (B + 31) / 32, 1) threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            CHECK(cb.status == MTLCommandBufferStatusCompleted);
+        }
+        const uint8_t* w_raw = static_cast<const uint8_t*>(model.tensor_data(*tv.info));
+        const size_t rb = q4metal::ggml_row_bytes(tv.info->type, ne0);
+        std::vector<float> w_row(ne0), y_ref(size_t(B) * ne1, 0.0f);
+        const float* x_cpu = static_cast<const float*>(x_buf.contents);
+        for (uint32_t r = 0; r < ne1; ++r) {
+            CHECK(q4metal::dequantize_row(tv.info->type, w_raw + size_t(r) * rb, w_row.data(), ne0));
+            for (uint32_t b = 0; b < B; ++b) {
+                double acc = 0.0;
+                for (uint32_t c = 0; c < ne0; ++c) acc += double(w_row[c]) * double(x_cpu[b * ne0 + c]);
+                y_ref[b * ne1 + r] = static_cast<float>(acc);
+            }
+        }
+        float md = max_abs_diff(static_cast<const float*>(y_buf.contents), y_ref.data(), size_t(B) * ne1);
+        std::printf("[GPU ] gemm_q4_K_sg         on %-30s (B=%u, %ux%u): max_diff = %.6g\n", t, B, ne1, ne0, md);
+        CHECK(md < 2e-3f);
+        ctx.free_buffer(x_buf); ctx.free_buffer(y_buf);
+    }
 
     // 2. Verify fused MoE pipeline (Router+Top8+SharedGate -> GateUpSwiGLU -> DownReduce) on real blk.3!
     {
@@ -237,8 +321,9 @@ int main(int argc, char** argv) {
             [enc setBytes:&mp length:sizeof(mp) atIndex:5];
             [enc dispatchThreadgroups:MTLSizeMake(F / 4, K, B) threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
 
-            // 4) 8-Expert + Shared Down + Weighted Reduce (IQ4_XS + Q8_0)
-            [enc setComputePipelineState:(id<MTLComputePipelineState>)ctx.get_pipeline("moe_down_reduce_iq4_xs")];
+            // 4) 8-Expert + Shared Down + Weighted Reduce (IQ4_XS/Q4_K + Q8_0)
+            const char* dn_kn = (tv_d.info->type == q4metal::GgmlType::Q4_K) ? "moe_down_reduce_q4_K" : "moe_down_reduce_iq4_xs";
+            [enc setComputePipelineState:(id<MTLComputePipelineState>)ctx.get_pipeline(dn_kn)];
             [enc setBuffer:(id<MTLBuffer>)tv_d.mtl_buffer offset:tv_d.offset atIndex:0];
             [enc setBuffer:(id<MTLBuffer>)tv_sh_d.mtl_buffer offset:tv_sh_d.offset atIndex:1];
             [enc setBuffer:(id<MTLBuffer>)hexp_buf.handle offset:0 atIndex:2];
@@ -436,18 +521,29 @@ int main(int argc, char** argv) {
     // 4. Verify all remaining pipeline states compile & load cleanly from q4metal.metallib!
     const char* all_kernels[] = {
         "gemv_q8_0", "gemv_q8_0_r2", "gemv_q8_0_r2_b2",
-        "gemv_q4_K", "gemv_iq4_xs", "gemv_iq3_s", "gemv_bf16", "gemv_f32",
-        "moe_router_logits_b2", "moe_softmax_top8", "moe_bucket_sort_dual", "moe_shexp_gate_up_swiglu_q8_0",
-        "moe_exps_gate_up_swiglu_iq3_s", "moe_exps_gate_up_swiglu_iq4_xs", "moe_exps_gate_up_swiglu_q8_0",
-        "moe_exps_gu_r32_iq3_s", "moe_exps_gu_r32_iq4_xs", "moe_exps_gu_r32_q8_0",
-        "moe_down_reduce_iq4_xs", "moe_down_reduce_q4_K", "moe_down_reduce_q8_0",
+        "gemv_q6_K", "gemv_q6_K_r2_b1", "gemv_q6_K_r2_b2", "gemv_q6_K_r2_b3", "gemv_q6_K_r2_b4",
+        "gemv_q4_K", "gemv_q4_K_r2_b1", "gemv_q4_K_r2_b2", "gemv_q4_K_r2_b3", "gemv_q4_K_r2_b4",
+        "gemv_q4_K_hc_down", "gemv_q4_K_hc_down_b1", "gemv_q4_K_hc_down_b2", "gemv_q4_K_hc_down_b3", "gemv_q4_K_hc_down_b4",
+        "gemv_q4_K_hc_up_pre_b1", "gemv_q4_K_hc_up_pre_b2", "gemv_q4_K_hc_up_pre_b3", "gemv_q4_K_hc_up_pre_b4",
+        "gemv_iq4_xs", "gemv_iq3_s", "gemv_bf16", "gemv_bf16_r2_b1", "gemv_bf16_r2_b2", "gemv_bf16_r2_b3", "gemv_bf16_r2_b4", "gemv_f32",
+        "gemm_q8_0_hc_down_sg_64x64", "gemm_q4_K_sg", "gemm_q4_K_hc_down_sg", "gemm_q4_K_shexp_gu_sg",
+        "moe_router_logits_b2", "moe_softmax_top8", "moe_bucket_sort_dual",
+        "moe_shexp_gate_up_swiglu_q8_0", "moe_shexp_gate_up_swiglu_q4_K",
+        "moe_shexp_gu_q4_K_b1", "moe_shexp_gu_q4_K_b2", "moe_shexp_gu_q4_K_b3", "moe_shexp_gu_q4_K_b4",
+        "moe_exps_gate_up_swiglu_iq3_s", "moe_exps_gate_up_swiglu_iq4_xs", "moe_exps_gate_up_swiglu_q8_0", "moe_exps_gate_up_swiglu_q4_K",
+        "moe_exps_gu_r32_iq3_s", "moe_exps_gu_r32_iq4_xs", "moe_exps_gu_r32_q8_0", "moe_exps_gu_r32_q4_K",
+        "moe_grouped_gu_q4_K", "moe_grouped_gu_bn32_q4_K", "moe_grouped_down_bn32_q4_K", "moe_grouped_down_bn32_iq4_xs",
+        "moe_down_reduce_iq4_xs", "moe_down_reduce_q4_K", "moe_down_reduce_q8_0", "moe_down_reduce_q4_K_shq4_K",
+        "moe_down_r8_q4_K", "moe_down_r8_q4_K_shq4_K",
+        "moe_down_r16_iq4_xs", "moe_down_r16_q4_K", "moe_down_r16_q8_0", "moe_down_r16_q4_K_shq4_K",
         "hc_init_broadcast", "hc_grouped_rmsnorm", "hc_pre_gated_mean", "hc_post_combine", "hc_post_combine_norm",
         "deltanet_conv1d_silu", "deltanet_qk_l2norm", "deltanet_beta_gate",
         "deltanet_recurrence_fused", "deltanet_recurrence_decode_fused", "deltanet_norm_sigmoid_gate",
         "qsa_q_norm_rope_split", "qsa_kv_norm_rope_store_q8_0",
         "qsa_indexer_q_norm_rope", "qsa_indexer_k_pool_update",
         "qsa_indexer_score_blocks", "qsa_select_top512_blocks", "qsa_sparse_flash_attn_q8_0",
-        "ple_dequant_q4_0", "ple_gate_value_norm", "ple_dilated_conv1d_silu_add",
+        "ple_dequant_q4_0", "ple_dequant_iq4_nl", "ple_gate_value_norm",
+        "ple_dilated_conv1d_silu_add", "ple_dilated_conv1d_silu_add_f16",
         "mtp_prepare_eh_input",
     };
     for (const char* kn : all_kernels) {
@@ -460,22 +556,26 @@ int main(int argc, char** argv) {
     std::printf("[GPU ] All %zu Metal compute pipelines loaded from q4metal.metallib!\n",
                 sizeof(all_kernels) / sizeof(all_kernels[0]));
 
-    // 5. Bandwidth microbenchmark on real output.weight (540.34 MB Q8_0 [248320 x 2048])!
+    // 5. Bandwidth microbenchmark on real output.weight (Q8_0 or Q6_K [248320 x 2048])!
     {
         q4metal::TensorView tv{};
         CHECK(ctx.get_tensor_view("output.weight", tv));
         const uint32_t ne0 = static_cast<uint32_t>(tv.info->dims[0]);
         const uint32_t ne1 = static_cast<uint32_t>(tv.info->dims[1]);
         const double bytes = static_cast<double>(tv.info->nbytes);
+        const bool is_q6k = (tv.info->type == q4metal::GgmlType::Q6_K);
 
         auto x_buf = ctx.alloc_shared(4 * ne0 * sizeof(float));
         auto y_buf = ctx.alloc_shared(4 * ne1 * sizeof(float));
         fill_deterministic(static_cast<float*>(x_buf.contents), 4 * ne0, 999u);
 
         id<MTLCommandQueue> q = (id<MTLCommandQueue>)ctx.raw_queue();
-        id<MTLComputePipelineState> pso = (id<MTLComputePipelineState>)ctx.get_pipeline("gemv_q8_0_r2");
 
         for (uint32_t B : {1u, 2u, 4u}) {
+            const char* kn = is_q6k
+                ? ((B == 1u) ? "gemv_q6_K_r2_b1" : (B == 2u) ? "gemv_q6_K_r2_b2" : "gemv_q6_K_r2_b4")
+                : ((B == 1u) ? "gemv_q8_0_r2_b1" : (B == 2u) ? "gemv_q8_0_r2_b2" : "gemv_q8_0_r2_b4");
+            id<MTLComputePipelineState> pso = (id<MTLComputePipelineState>)ctx.get_pipeline(kn);
             GemvParams gp{ne0, ne1, B, 1.0f};
             // Warmup
             for (int w = 0; w < 3; ++w) {
@@ -513,8 +613,8 @@ int main(int argc, char** argv) {
             auto t1 = std::chrono::steady_clock::now();
             double ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / iters;
             double gbps = (bytes / 1e9) / (ms / 1e3);
-            std::printf("[PERF] output.weight (540 MB Q8_0) B=%u: %.2f ms (%.1f GB/s effective, %.2f ms/tok)\n",
-                        B, ms, gbps, ms / B);
+            std::printf("[PERF] output.weight (%.0f MB %s) B=%u: %.2f ms (%.1f GB/s effective, %.2f ms/tok)\n",
+                        bytes / 1e6, q4metal::ggml_type_name(tv.info->type), B, ms, gbps, ms / B);
         }
 
         ctx.free_buffer(x_buf);

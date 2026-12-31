@@ -72,29 +72,51 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Verify all 5 quant types in Shard 0 directly on real Qwen4 weight tensors!
-    struct Case {
-        const char* tensor_name;
-        int64_t rows_to_check;
+    // Verify every quant type present in Shard 0 directly on real Qwen4 weight tensors!
+    const q4metal::GgmlType shard0_types[] = {
+        q4metal::GgmlType::Q8_0,
+        q4metal::GgmlType::Q6_K,
+        q4metal::GgmlType::Q4_K,
+        q4metal::GgmlType::IQ4_XS,
+        q4metal::GgmlType::IQ3_S,
+        q4metal::GgmlType::IQ4_NL,
+        q4metal::GgmlType::BF16,
+        q4metal::GgmlType::F16,
     };
-    const Case cases[] = {
-        {"output.weight",                16},  // Q8_0
-        {"blk.0.ffn_down_exps.weight",   16},  // Q4_K
-        {"blk.0.ffn_gate_exps.weight",   16},  // IQ4_XS
-        {"blk.3.ffn_gate_exps.weight",   16},  // IQ3_S
-        {"blk.3.indexer.q_proj.weight",  16},  // BF16
-    };
+    int checked = 0;
+    for (auto ty : shard0_types) {
+        const q4metal::TensorInfo* found = nullptr;
+        for (const auto& t : model.tensors()) {
+            if (t.shard_idx == 0 && t.type == ty) {
+                found = &t;
+                break;
+            }
+        }
+        if (!found) continue;
+        const void* ptr = model.tensor_data(*found);
+        CHECK(ptr != nullptr);
+        int64_t total_rows = static_cast<int64_t>(found->dims[1] * found->dims[2] * found->dims[3]);
+        int64_t rows = total_rows < 16 ? total_rows : 16;
+        int64_t n = static_cast<int64_t>(found->dims[0]) * rows;
+        check_buffer_against_ref(get_traits, found->type, ptr, n, found->name.c_str());
+        ++checked;
+    }
+    CHECK(checked >= 5);
 
-    for (const auto& c : cases) {
-        const auto* t = model.find_tensor(c.tensor_name);
-        CHECK(t != nullptr);
+    // Explicitly check token_embd.weight, output.weight, and blk.1.ple_conv1d.weight if present
+    const char* key_tensors[] = {"token_embd.weight", "output.weight", "blk.1.ple_conv1d.weight"};
+    for (const char* name : key_tensors) {
+        const auto* t = model.find_tensor(name);
+        if (!t || t->shard_idx != 0) continue;
         const void* ptr = model.tensor_data(*t);
         CHECK(ptr != nullptr);
-        int64_t n = static_cast<int64_t>(t->dims[0]) * c.rows_to_check;
-        check_buffer_against_ref(get_traits, t->type, ptr, n, c.tensor_name);
+        int64_t total_rows = static_cast<int64_t>(t->dims[1] * t->dims[2] * t->dims[3]);
+        int64_t rows = total_rows < 16 ? total_rows : 16;
+        int64_t n = static_cast<int64_t>(t->dims[0]) * rows;
+        check_buffer_against_ref(get_traits, t->type, ptr, n, t->name.c_str());
     }
 
-    // Verify Q4_0 directly on Shard 1 (per_layer_token_embd.weight) via direct pread!
+    // Verify Q4_0 / IQ4_NL directly on Shard 1 (per_layer_token_embd.weight) via direct pread!
     const auto* ple = model.find_tensor("per_layer_token_embd.weight");
     CHECK(ple != nullptr);
     const int64_t ple_rows = 32;
@@ -108,6 +130,7 @@ int main(int argc, char** argv) {
                              "per_layer_token_embd.weight[12345..]");
 
     dlclose(handle);
-    std::printf("[PASS] test_quant: all 6 Qwen4 formats match GGML reference bit-for-bit!\n");
+    std::printf("[PASS] test_quant: all %d Shard 0 formats + PLE (%s) match GGML reference bit-for-bit!\n",
+                checked, q4metal::ggml_type_name(ple->type));
     return 0;
 }

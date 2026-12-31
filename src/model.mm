@@ -119,10 +119,12 @@ struct LayerViews {
     id<MTLComputePipelineState> pso_exps_gu = nil;
     id<MTLComputePipelineState> pso_exps_gu_r32 = nil;
     id<MTLComputePipelineState> pso_exps_down = nil;
+    id<MTLComputePipelineState> pso_exps_down_r8 = nil;
     id<MTLComputePipelineState> pso_exps_down_r16 = nil;
     id<MTLComputePipelineState> pso_grouped_gu = nil;
     id<MTLComputePipelineState> pso_grouped_gu_32 = nil;
     id<MTLComputePipelineState> pso_grouped_down = nil;
+    id<MTLComputePipelineState> pso_grouped_down_32 = nil;
 
     // MTP NextN (blk.40)
     TensorView nextn_enorm, nextn_hnorm, nextn_eh_proj;
@@ -165,9 +167,36 @@ struct Qwen4ExpModel::Impl {
     id<MTLComputePipelineState> p_gemm_q8_0_sg_64x64 = nil;
     id<MTLComputePipelineState> p_gemm_bf16_sg = nil;
     id<MTLComputePipelineState> p_gemm_q8_0_hc_down_sg = nil;
+    id<MTLComputePipelineState> p_gemm_q8_0_hc_down_sg_64x64 = nil;
+    id<MTLComputePipelineState> p_gemm_q4_K_sg = nil;
+    id<MTLComputePipelineState> p_gemm_q4_K_hc_down_sg = nil;
+    id<MTLComputePipelineState> p_gemm_q4_K_shexp_gu_sg = nil;
+    id<MTLComputePipelineState> p_gemv_q6_K = nil;
+    id<MTLComputePipelineState> p_gemv_q6_K_r2_b1 = nil;
+    id<MTLComputePipelineState> p_gemv_q6_K_r2_b2 = nil;
+    id<MTLComputePipelineState> p_gemv_q6_K_r2_b3 = nil;
+    id<MTLComputePipelineState> p_gemv_q6_K_r2_b4 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_r2_b1 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_r2_b2 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_r2_b3 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_r2_b4 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_hc_down = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_hc_down_b1 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_hc_down_b2 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_hc_down_b3 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_hc_down_b4 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_hc_up_pre_b1 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_hc_up_pre_b2 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_hc_up_pre_b3 = nil;
+    id<MTLComputePipelineState> p_gemv_q4_K_hc_up_pre_b4 = nil;
     id<MTLComputePipelineState> p_gemm_f32_router_sg = nil;
     id<MTLComputePipelineState> p_gemm_q8_0_shexp_gu_sg = nil;
     id<MTLComputePipelineState> p_gemv_bf16 = nil;
+    id<MTLComputePipelineState> p_gemv_bf16_r2_b1 = nil;
+    id<MTLComputePipelineState> p_gemv_bf16_r2_b2 = nil;
+    id<MTLComputePipelineState> p_gemv_bf16_r2_b3 = nil;
+    id<MTLComputePipelineState> p_gemv_bf16_r2_b4 = nil;
     id<MTLComputePipelineState> p_gemv_f32 = nil;
     id<MTLComputePipelineState> p_moe_router_logits = nil;
     id<MTLComputePipelineState> p_moe_router_b1 = nil;
@@ -182,6 +211,11 @@ struct Qwen4ExpModel::Impl {
     id<MTLComputePipelineState> p_moe_shexp_gu_b2 = nil;
     id<MTLComputePipelineState> p_moe_shexp_gu_b3 = nil;
     id<MTLComputePipelineState> p_moe_shexp_gu_b4 = nil;
+    id<MTLComputePipelineState> p_moe_shexp_gu_q4_K = nil;
+    id<MTLComputePipelineState> p_moe_shexp_gu_q4_K_b1 = nil;
+    id<MTLComputePipelineState> p_moe_shexp_gu_q4_K_b2 = nil;
+    id<MTLComputePipelineState> p_moe_shexp_gu_q4_K_b3 = nil;
+    id<MTLComputePipelineState> p_moe_shexp_gu_q4_K_b4 = nil;
     id<MTLComputePipelineState> p_hc_init = nil;
     id<MTLComputePipelineState> p_hc_norm = nil;
     id<MTLComputePipelineState> p_hc_pre = nil;
@@ -204,8 +238,10 @@ struct Qwen4ExpModel::Impl {
     id<MTLComputePipelineState> p_qsa_attn_splitk = nil;
     id<MTLComputePipelineState> p_qsa_attn_merge = nil;
     id<MTLComputePipelineState> p_ple_deq = nil;
+    id<MTLComputePipelineState> p_ple_deq_iq4_nl = nil;
     id<MTLComputePipelineState> p_ple_gate = nil;
     id<MTLComputePipelineState> p_ple_conv = nil;
+    id<MTLComputePipelineState> p_ple_conv_f16 = nil;
     id<MTLComputePipelineState> p_mtp_prep = nil;
 
     // Pre-allocated unified GPU scratch arena (zero per-token allocations!)
@@ -254,6 +290,16 @@ struct Qwen4ExpModel::Impl {
                 threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
             return;
         }
+        if (w.info->type == GgmlType::Q4_K && n_tok > 8) {
+            [enc setComputePipelineState:p_gemm_q4_K_sg];
+            [enc setBuffer:(id<MTLBuffer>)w.mtl_buffer offset:w.offset atIndex:0];
+            [enc setBuffer:x_buf offset:x_off atIndex:1];
+            [enc setBuffer:y_buf offset:y_off atIndex:2];
+            [enc setBytes:&gp length:sizeof(gp) atIndex:3];
+            [enc dispatchThreadgroups:MTLSizeMake((ne1 + 63) / 64, (n_tok + 31) / 32, 1)
+                threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
+            return;
+        }
         if (w.info->type == GgmlType::BF16 && n_tok >= 8) {
             [enc setComputePipelineState:p_gemm_bf16_sg];
             [enc setBuffer:(id<MTLBuffer>)w.mtl_buffer offset:w.offset atIndex:0];
@@ -284,8 +330,24 @@ struct Qwen4ExpModel::Impl {
                 pso = p_gemv_q8_0_r2;
                 rows_per_tg = 8u;
             }
+        } else if (w.info->type == GgmlType::Q6_K) {
+            if (n_tok == 1)      { pso = p_gemv_q6_K_r2_b1; rows_per_tg = 8u; }
+            else if (n_tok == 2) { pso = p_gemv_q6_K_r2_b2; rows_per_tg = 8u; }
+            else if (n_tok == 3) { pso = p_gemv_q6_K_r2_b3; rows_per_tg = 8u; }
+            else if (n_tok == 4) { pso = p_gemv_q6_K_r2_b4; rows_per_tg = 8u; }
+            else                 { pso = p_gemv_q6_K;       rows_per_tg = 4u; }
+        } else if (w.info->type == GgmlType::Q4_K) {
+            if (n_tok == 1)      { pso = p_gemv_q4_K_r2_b1; rows_per_tg = 8u; }
+            else if (n_tok == 2) { pso = p_gemv_q4_K_r2_b2; rows_per_tg = 8u; }
+            else if (n_tok == 3) { pso = p_gemv_q4_K_r2_b3; rows_per_tg = 8u; }
+            else if (n_tok == 4) { pso = p_gemv_q4_K_r2_b4; rows_per_tg = 8u; }
+            else                 { pso = p_gemv_q4_K;       rows_per_tg = 4u; }
         } else if (w.info->type == GgmlType::BF16) {
-            pso = p_gemv_bf16;
+            if (n_tok == 1)      { pso = p_gemv_bf16_r2_b1; rows_per_tg = 8u; }
+            else if (n_tok == 2) { pso = p_gemv_bf16_r2_b2; rows_per_tg = 8u; }
+            else if (n_tok == 3) { pso = p_gemv_bf16_r2_b3; rows_per_tg = 8u; }
+            else if (n_tok == 4) { pso = p_gemv_bf16_r2_b4; rows_per_tg = 8u; }
+            else                 { pso = p_gemv_bf16;       rows_per_tg = 4u; }
         } else {
             pso = p_gemv_f32;
         }
@@ -331,10 +393,11 @@ struct Qwen4ExpModel::Impl {
         {
             const uint32_t ne0 = static_cast<uint32_t>(w_down_or_di.info->dims[0]);
             const uint32_t ne1 = static_cast<uint32_t>(w_down_or_di.info->dims[1]);
+            const bool is_q4k = (w_down_or_di.info->type == GgmlType::Q4_K);
             GemvParams gp{ne0, ne1, n_tok, 1.0f / float(hp.hc)};
             uint32_t lr = hp.low_rank;
             if (n_tok >= 16) {
-                [enc setComputePipelineState:p_gemm_q8_0_hc_down_sg];
+                [enc setComputePipelineState:is_q4k ? p_gemm_q4_K_hc_down_sg : p_gemm_q8_0_hc_down_sg];
                 [enc setBuffer:(id<MTLBuffer>)w_down_or_di.mtl_buffer offset:w_down_or_di.offset atIndex:0];
                 [enc setBuffer:(id<MTLBuffer>)hc_xn_buf.handle offset:0 atIndex:1];
                 [enc setBuffer:(id<MTLBuffer>)hc_lo_buf.handle offset:0 atIndex:2];
@@ -344,10 +407,15 @@ struct Qwen4ExpModel::Impl {
                 [enc dispatchThreadgroups:MTLSizeMake((ne1 + 63) / 64, (n_tok + 31) / 32, 1)
                     threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
             } else if (n_tok <= 4) {
-                id<MTLComputePipelineState> pso_hcd = (n_tok == 1) ? p_gemv_q8_0_hc_down_b1
-                                                    : (n_tok == 2) ? p_gemv_q8_0_hc_down_b2
-                                                    : (n_tok == 3) ? p_gemv_q8_0_hc_down_b3
-                                                                   : p_gemv_q8_0_hc_down_b4;
+                id<MTLComputePipelineState> pso_hcd = is_q4k
+                    ? ((n_tok == 1) ? p_gemv_q4_K_hc_down_b1
+                     : (n_tok == 2) ? p_gemv_q4_K_hc_down_b2
+                     : (n_tok == 3) ? p_gemv_q4_K_hc_down_b3
+                                    : p_gemv_q4_K_hc_down_b4)
+                    : ((n_tok == 1) ? p_gemv_q8_0_hc_down_b1
+                     : (n_tok == 2) ? p_gemv_q8_0_hc_down_b2
+                     : (n_tok == 3) ? p_gemv_q8_0_hc_down_b3
+                                    : p_gemv_q8_0_hc_down_b4);
                 [enc setComputePipelineState:pso_hcd];
                 [enc setBuffer:(id<MTLBuffer>)w_down_or_di.mtl_buffer offset:w_down_or_di.offset atIndex:0];
                 [enc setBuffer:(id<MTLBuffer>)hc_xn_buf.handle offset:0 atIndex:1];
@@ -355,12 +423,11 @@ struct Qwen4ExpModel::Impl {
                 [enc setBuffer:(id<MTLBuffer>)hc_inject_buf.handle offset:0 atIndex:3];
                 [enc setBytes:&gp length:sizeof(gp) atIndex:4];
                 [enc setBytes:&lr length:sizeof(lr) atIndex:5];
-                // B=1,2: cooperative 4-SG 1-row/TG (260 TGs); B=3,4: staged-sX 4-rows/TG (65 TGs, 4x fewer X reads!)
                 const uint32_t hcd_grid = (n_tok <= 2) ? ne1 : ((ne1 + 3) / 4);
                 [enc dispatchThreadgroups:MTLSizeMake(hcd_grid, 1, 1)
                     threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
             } else {
-                [enc setComputePipelineState:p_gemv_q8_0_hc_down];
+                [enc setComputePipelineState:is_q4k ? p_gemv_q4_K_hc_down : p_gemv_q8_0_hc_down];
                 [enc setBuffer:(id<MTLBuffer>)w_down_or_di.mtl_buffer offset:w_down_or_di.offset atIndex:0];
                 [enc setBuffer:(id<MTLBuffer>)hc_xn_buf.handle offset:0 atIndex:1];
                 [enc setBuffer:(id<MTLBuffer>)hc_lo_buf.handle offset:0 atIndex:2];
@@ -373,11 +440,18 @@ struct Qwen4ExpModel::Impl {
         }
 
         // 4+5. Fused hc_up + hc_pre_gated_mean for decode (B=1..4), or MMA + hc_pre for prefill!
-        if (n_tok <= 4 && w_up.info->type == GgmlType::Q8_0 && hp.low_rank == 256 && hp.hc == 4) {
-            id<MTLComputePipelineState> pso_up = (n_tok == 1) ? p_gemv_q8_0_hc_up_pre_b1
-                                               : (n_tok == 2) ? p_gemv_q8_0_hc_up_pre_b2
-                                               : (n_tok == 3) ? p_gemv_q8_0_hc_up_pre_b3
-                                                              : p_gemv_q8_0_hc_up_pre_b4;
+        if (n_tok <= 4 && (w_up.info->type == GgmlType::Q8_0 || w_up.info->type == GgmlType::Q4_K) &&
+            hp.low_rank == 256 && hp.hc == 4) {
+            const bool up_q4k = (w_up.info->type == GgmlType::Q4_K);
+            id<MTLComputePipelineState> pso_up = up_q4k
+                ? ((n_tok == 1) ? p_gemv_q4_K_hc_up_pre_b1
+                 : (n_tok == 2) ? p_gemv_q4_K_hc_up_pre_b2
+                 : (n_tok == 3) ? p_gemv_q4_K_hc_up_pre_b3
+                                : p_gemv_q4_K_hc_up_pre_b4)
+                : ((n_tok == 1) ? p_gemv_q8_0_hc_up_pre_b1
+                 : (n_tok == 2) ? p_gemv_q8_0_hc_up_pre_b2
+                 : (n_tok == 3) ? p_gemv_q8_0_hc_up_pre_b3
+                                : p_gemv_q8_0_hc_up_pre_b4);
             uint32_t h_dim = hp.hidden;
             [enc setComputePipelineState:pso_up];
             [enc setBuffer:(id<MTLBuffer>)w_up.mtl_buffer offset:w_up.offset atIndex:0];
@@ -455,6 +529,7 @@ struct Qwen4ExpModel::Impl {
                           const LayerViews& lv,
                           id<MTLBuffer> res_hc,
                           id<MTLBuffer> ple_staged_mtl,
+                          GgmlType ple_table_type,
                           uint32_t n_tok,
                           int32_t active_slot,
                           bool save_all_slots,
@@ -473,9 +548,9 @@ struct Qwen4ExpModel::Impl {
         pp.slot_conv_stride_floats = pp.hist_frames * pp.hc * pp.hidden;
         pp.eps = cfg.rms_norm_eps;
 
-        // 1. Dequantize staged Q4_0 PLE rows (16 x 128 = 2048 floats/tok)
+        // 1. Dequantize staged Q4_0 / IQ4_NL PLE rows (16 x 128 = 2048 floats/tok)
         const uint32_t blocks_per_tok = (pp.n_heads * pp.ple_dim) / QK4_0;
-        [enc setComputePipelineState:p_ple_deq];
+        [enc setComputePipelineState:(ple_table_type == GgmlType::IQ4_NL) ? p_ple_deq_iq4_nl : p_ple_deq];
         [enc setBuffer:ple_staged_mtl offset:0 atIndex:0];
         [enc setBuffer:(id<MTLBuffer>)ple_emb_buf.handle offset:0 atIndex:1];
         [enc setBytes:&pp length:sizeof(pp) atIndex:2];
@@ -508,7 +583,7 @@ struct Qwen4ExpModel::Impl {
 
         // 4. Dilated depthwise causal Conv1D (k=4, d=3, hist=9) + SiLU + res_hc += gated + conv
         const uint32_t hc_dim = pp.hc * pp.hidden;
-        [enc setComputePipelineState:p_ple_conv];
+        [enc setComputePipelineState:(lv.ple_conv1d.info->type == GgmlType::F16) ? p_ple_conv_f16 : p_ple_conv];
         [enc setBuffer:(id<MTLBuffer>)ple_norm_buf.handle offset:0 atIndex:0];
         [enc setBuffer:(id<MTLBuffer>)ple_gated_buf.handle offset:0 atIndex:1];
         [enc setBuffer:(id<MTLBuffer>)lv.ple_conv1d.mtl_buffer offset:lv.ple_conv1d.offset atIndex:2];
@@ -855,9 +930,10 @@ struct Qwen4ExpModel::Impl {
         [enc setBytes:&mp length:sizeof(mp) atIndex:3];
         [enc dispatchThreadgroups:MTLSizeMake(n_tok, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
 
-        // 2. Shared Expert Gate+Up+SwiGLU (Q8_0: hardware GEMM for prefill, specialized B=1..4 for decode)
+        // 2. Shared Expert Gate+Up+SwiGLU (Q8_0 or Q4_K: hardware GEMM for prefill, specialized B=1..4 for decode)
+        const bool sh_q4k = (lv.ffn_gate_shexp.info->type == GgmlType::Q4_K);
         if (n_tok >= 16) {
-            [enc setComputePipelineState:p_gemm_q8_0_shexp_gu_sg];
+            [enc setComputePipelineState:sh_q4k ? p_gemm_q4_K_shexp_gu_sg : p_gemm_q8_0_shexp_gu_sg];
             [enc setBuffer:(id<MTLBuffer>)lv.ffn_gate_shexp.mtl_buffer offset:lv.ffn_gate_shexp.offset atIndex:0];
             [enc setBuffer:(id<MTLBuffer>)lv.ffn_up_shexp.mtl_buffer offset:lv.ffn_up_shexp.offset atIndex:1];
             [enc setBuffer:(id<MTLBuffer>)cur_buf.handle offset:0 atIndex:2];
@@ -866,11 +942,17 @@ struct Qwen4ExpModel::Impl {
             [enc dispatchThreadgroups:MTLSizeMake((mp.ffn_dim + 31) / 32, (n_tok + 31) / 32, 1)
                 threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
         } else {
-            id<MTLComputePipelineState> pso_sh = (n_tok == 1) ? p_moe_shexp_gu_b1
-                                               : (n_tok == 2) ? p_moe_shexp_gu_b2
-                                               : (n_tok == 3) ? p_moe_shexp_gu_b3
-                                               : (n_tok == 4) ? p_moe_shexp_gu_b4
-                                                              : p_moe_shexp_gu;
+            id<MTLComputePipelineState> pso_sh = sh_q4k
+                ? ((n_tok == 1) ? p_moe_shexp_gu_q4_K_b1
+                 : (n_tok == 2) ? p_moe_shexp_gu_q4_K_b2
+                 : (n_tok == 3) ? p_moe_shexp_gu_q4_K_b3
+                 : (n_tok == 4) ? p_moe_shexp_gu_q4_K_b4
+                                : p_moe_shexp_gu_q4_K)
+                : ((n_tok == 1) ? p_moe_shexp_gu_b1
+                 : (n_tok == 2) ? p_moe_shexp_gu_b2
+                 : (n_tok == 3) ? p_moe_shexp_gu_b3
+                 : (n_tok == 4) ? p_moe_shexp_gu_b4
+                                : p_moe_shexp_gu);
             [enc setComputePipelineState:pso_sh];
             [enc setBuffer:(id<MTLBuffer>)lv.ffn_gate_shexp.mtl_buffer offset:lv.ffn_gate_shexp.offset atIndex:0];
             [enc setBuffer:(id<MTLBuffer>)lv.ffn_up_shexp.mtl_buffer offset:lv.ffn_up_shexp.offset atIndex:1];
@@ -911,7 +993,8 @@ struct Qwen4ExpModel::Impl {
             [enc dispatchThreadgroups:MTLSizeMake((mp.ffn_dim + 63) / 64, use_bn16_gu ? max_tiles_16 : max_tiles_32, 1)
                 threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
 
-            [enc setComputePipelineState:lv.pso_grouped_down];
+            const bool use_bn32_dn = (lv.pso_grouped_down_32 != nil) && !use_bn16_gu && (n_tok >= 768u);
+            [enc setComputePipelineState:use_bn32_dn ? lv.pso_grouped_down_32 : lv.pso_grouped_down];
             [enc setBuffer:(id<MTLBuffer>)lv.ffn_down_exps.mtl_buffer offset:lv.ffn_down_exps.offset atIndex:0];
             [enc setBuffer:(id<MTLBuffer>)moe_hexp_buf.handle offset:0 atIndex:1];
             [enc setBuffer:(id<MTLBuffer>)moe_weights_buf.handle offset:0 atIndex:2];
@@ -919,9 +1002,9 @@ struct Qwen4ExpModel::Impl {
             [enc setBuffer:(id<MTLBuffer>)moe_sorted_idx_buf.handle offset:0 atIndex:4];
             [enc setBuffer:(id<MTLBuffer>)moe_y_exp_buf.handle offset:0 atIndex:5];
             [enc setBytes:&mp length:sizeof(mp) atIndex:6];
-            [enc setBuffer:(id<MTLBuffer>)moe_tile_work_buf.handle offset:0 atIndex:7];
-            [enc setBuffer:(id<MTLBuffer>)moe_tile_count_buf.handle offset:0 atIndex:8];
-            [enc dispatchThreadgroups:MTLSizeMake((mp.hidden + 63) / 64, max_tiles_16, 1)
+            [enc setBuffer:(id<MTLBuffer>)(use_bn32_dn ? moe_tile_work_32_buf.handle : moe_tile_work_buf.handle) offset:0 atIndex:7];
+            [enc setBuffer:(id<MTLBuffer>)(use_bn32_dn ? moe_tile_count_32_buf.handle : moe_tile_count_buf.handle) offset:0 atIndex:8];
+            [enc dispatchThreadgroups:MTLSizeMake((mp.hidden + 63) / 64, use_bn32_dn ? max_tiles_32 : max_tiles_16, 1)
                 threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
 
             // Shared expert down via hardware simdgroup_matrix GEMM
@@ -956,7 +1039,20 @@ struct Qwen4ExpModel::Impl {
             [enc dispatchThreadgroups:MTLSizeMake((mp.ffn_dim + 31) / 32, mp.top_k, n_tok)
                 threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
 
-            if (n_tok >= 2 && mp.ffn_dim == 512 && mp.top_k == 8) {
+            if (lv.pso_exps_down_r8 != nil && mp.ffn_dim == 512 && mp.top_k == 8) {
+                [enc setComputePipelineState:lv.pso_exps_down_r8];
+                [enc setBuffer:(id<MTLBuffer>)lv.ffn_down_exps.mtl_buffer offset:lv.ffn_down_exps.offset atIndex:0];
+                [enc setBuffer:(id<MTLBuffer>)lv.ffn_down_shexp.mtl_buffer offset:lv.ffn_down_shexp.offset atIndex:1];
+                [enc setBuffer:(id<MTLBuffer>)moe_hexp_buf.handle offset:0 atIndex:2];
+                [enc setBuffer:(id<MTLBuffer>)moe_hsh_buf.handle offset:0 atIndex:3];
+                [enc setBuffer:(id<MTLBuffer>)moe_ids_buf.handle offset:0 atIndex:4];
+                [enc setBuffer:(id<MTLBuffer>)moe_weights_buf.handle offset:0 atIndex:5];
+                [enc setBuffer:(id<MTLBuffer>)moe_shg_buf.handle offset:0 atIndex:6];
+                [enc setBuffer:(id<MTLBuffer>)block_out_buf.handle offset:0 atIndex:7];
+                [enc setBytes:&mp length:sizeof(mp) atIndex:8];
+                [enc dispatchThreadgroups:MTLSizeMake((mp.hidden + 7) / 8, n_tok, 1)
+                    threadsPerThreadgroup:MTLSizeMake(32, 4, 1)];
+            } else if (n_tok >= 2 && mp.ffn_dim == 512 && mp.top_k == 8) {
                 [enc setComputePipelineState:lv.pso_exps_down_r16];
                 [enc setBuffer:(id<MTLBuffer>)lv.ffn_down_exps.mtl_buffer offset:lv.ffn_down_exps.offset atIndex:0];
                 [enc setBuffer:(id<MTLBuffer>)lv.ffn_down_shexp.mtl_buffer offset:lv.ffn_down_shexp.offset atIndex:1];
@@ -1084,9 +1180,36 @@ bool Qwen4ExpModel::load(const std::string& first_shard_path,
         !req_pso("gemm_q8_0_sg_64x64", impl_->p_gemm_q8_0_sg_64x64) ||
         !req_pso("gemm_bf16_sg", impl_->p_gemm_bf16_sg) ||
         !req_pso("gemm_q8_0_hc_down_sg", impl_->p_gemm_q8_0_hc_down_sg) ||
+        !req_pso("gemm_q8_0_hc_down_sg_64x64", impl_->p_gemm_q8_0_hc_down_sg_64x64) ||
+        !req_pso("gemm_q4_K_sg", impl_->p_gemm_q4_K_sg) ||
+        !req_pso("gemm_q4_K_hc_down_sg", impl_->p_gemm_q4_K_hc_down_sg) ||
+        !req_pso("gemm_q4_K_shexp_gu_sg", impl_->p_gemm_q4_K_shexp_gu_sg) ||
+        !req_pso("gemv_q6_K", impl_->p_gemv_q6_K) ||
+        !req_pso("gemv_q6_K_r2_b1", impl_->p_gemv_q6_K_r2_b1) ||
+        !req_pso("gemv_q6_K_r2_b2", impl_->p_gemv_q6_K_r2_b2) ||
+        !req_pso("gemv_q6_K_r2_b3", impl_->p_gemv_q6_K_r2_b3) ||
+        !req_pso("gemv_q6_K_r2_b4", impl_->p_gemv_q6_K_r2_b4) ||
+        !req_pso("gemv_q4_K", impl_->p_gemv_q4_K) ||
+        !req_pso("gemv_q4_K_r2_b1", impl_->p_gemv_q4_K_r2_b1) ||
+        !req_pso("gemv_q4_K_r2_b2", impl_->p_gemv_q4_K_r2_b2) ||
+        !req_pso("gemv_q4_K_r2_b3", impl_->p_gemv_q4_K_r2_b3) ||
+        !req_pso("gemv_q4_K_r2_b4", impl_->p_gemv_q4_K_r2_b4) ||
+        !req_pso("gemv_q4_K_hc_down", impl_->p_gemv_q4_K_hc_down) ||
+        !req_pso("gemv_q4_K_hc_down_b1", impl_->p_gemv_q4_K_hc_down_b1) ||
+        !req_pso("gemv_q4_K_hc_down_b2", impl_->p_gemv_q4_K_hc_down_b2) ||
+        !req_pso("gemv_q4_K_hc_down_b3", impl_->p_gemv_q4_K_hc_down_b3) ||
+        !req_pso("gemv_q4_K_hc_down_b4", impl_->p_gemv_q4_K_hc_down_b4) ||
+        !req_pso("gemv_q4_K_hc_up_pre_b1", impl_->p_gemv_q4_K_hc_up_pre_b1) ||
+        !req_pso("gemv_q4_K_hc_up_pre_b2", impl_->p_gemv_q4_K_hc_up_pre_b2) ||
+        !req_pso("gemv_q4_K_hc_up_pre_b3", impl_->p_gemv_q4_K_hc_up_pre_b3) ||
+        !req_pso("gemv_q4_K_hc_up_pre_b4", impl_->p_gemv_q4_K_hc_up_pre_b4) ||
         !req_pso("gemm_f32_router_sg", impl_->p_gemm_f32_router_sg) ||
         !req_pso("gemm_q8_0_shexp_gu_sg", impl_->p_gemm_q8_0_shexp_gu_sg) ||
         !req_pso("gemv_bf16", impl_->p_gemv_bf16) ||
+        !req_pso("gemv_bf16_r2_b1", impl_->p_gemv_bf16_r2_b1) ||
+        !req_pso("gemv_bf16_r2_b2", impl_->p_gemv_bf16_r2_b2) ||
+        !req_pso("gemv_bf16_r2_b3", impl_->p_gemv_bf16_r2_b3) ||
+        !req_pso("gemv_bf16_r2_b4", impl_->p_gemv_bf16_r2_b4) ||
         !req_pso("gemv_f32", impl_->p_gemv_f32) ||
         !req_pso("moe_router_logits", impl_->p_moe_router_logits) ||
         !req_pso("moe_router_logits_b1", impl_->p_moe_router_b1) ||
@@ -1101,6 +1224,11 @@ bool Qwen4ExpModel::load(const std::string& first_shard_path,
         !req_pso("moe_shexp_gu_q8_0_b2", impl_->p_moe_shexp_gu_b2) ||
         !req_pso("moe_shexp_gu_q8_0_b3", impl_->p_moe_shexp_gu_b3) ||
         !req_pso("moe_shexp_gu_q8_0_b4", impl_->p_moe_shexp_gu_b4) ||
+        !req_pso("moe_shexp_gate_up_swiglu_q4_K", impl_->p_moe_shexp_gu_q4_K) ||
+        !req_pso("moe_shexp_gu_q4_K_b1", impl_->p_moe_shexp_gu_q4_K_b1) ||
+        !req_pso("moe_shexp_gu_q4_K_b2", impl_->p_moe_shexp_gu_q4_K_b2) ||
+        !req_pso("moe_shexp_gu_q4_K_b3", impl_->p_moe_shexp_gu_q4_K_b3) ||
+        !req_pso("moe_shexp_gu_q4_K_b4", impl_->p_moe_shexp_gu_q4_K_b4) ||
         !req_pso("hc_init_broadcast", impl_->p_hc_init) ||
         !req_pso("hc_grouped_rmsnorm", impl_->p_hc_norm) ||
         !req_pso("hc_pre_gated_mean", impl_->p_hc_pre) ||
@@ -1123,8 +1251,10 @@ bool Qwen4ExpModel::load(const std::string& first_shard_path,
         !req_pso("qsa_sparse_flash_attn_splitk_q8_0", impl_->p_qsa_attn_splitk) ||
         !req_pso("qsa_sparse_flash_attn_merge", impl_->p_qsa_attn_merge) ||
         !req_pso("ple_dequant_q4_0", impl_->p_ple_deq) ||
+        !req_pso("ple_dequant_iq4_nl", impl_->p_ple_deq_iq4_nl) ||
         !req_pso("ple_gate_value_norm", impl_->p_ple_gate) ||
         !req_pso("ple_dilated_conv1d_silu_add", impl_->p_ple_conv) ||
+        !req_pso("ple_dilated_conv1d_silu_add_f16", impl_->p_ple_conv_f16) ||
         !req_pso("mtp_prepare_eh_input", impl_->p_mtp_prep)) {
         return false;
     }
@@ -1219,16 +1349,42 @@ bool Qwen4ExpModel::load(const std::string& first_shard_path,
             case GgmlType::IQ3_S:  gu_kn = "moe_exps_gate_up_swiglu_iq3_s";  gu_r32_kn = "moe_exps_gu_r32_iq3_s";  grp_gu_kn = "moe_grouped_gu_iq3_s";  grp_gu_32_kn = "moe_grouped_gu_bn32_iq3_s";  break;
             case GgmlType::IQ4_XS: gu_kn = "moe_exps_gate_up_swiglu_iq4_xs"; gu_r32_kn = "moe_exps_gu_r32_iq4_xs"; grp_gu_kn = "moe_grouped_gu_iq4_xs"; grp_gu_32_kn = "moe_grouped_gu_bn32_iq4_xs"; break;
             case GgmlType::Q8_0:   gu_kn = "moe_exps_gate_up_swiglu_q8_0";   gu_r32_kn = "moe_exps_gu_r32_q8_0";   grp_gu_kn = "moe_grouped_gu_q8_0";   grp_gu_32_kn = "moe_grouped_gu_bn32_q8_0";   break;
+            case GgmlType::Q4_K:   gu_kn = "moe_exps_gate_up_swiglu_q4_K";   gu_r32_kn = "moe_exps_gu_r32_q4_K";   grp_gu_kn = "moe_grouped_gu_q4_K";   grp_gu_32_kn = "moe_grouped_gu_bn32_q4_K";   break;
             default:
                 if (err_out) *err_out = "Unsupported MoE gate/up quant type at blk." + std::to_string(l);
                 return false;
         }
+        if (lv.ffn_up_exps.info->type != lv.ffn_gate_exps.info->type) {
+            if (err_out) *err_out = "Mismatched MoE gate/up quant types at blk." + std::to_string(l);
+            return false;
+        }
+        if (lv.ffn_up_shexp.info->type != lv.ffn_gate_shexp.info->type) {
+            if (err_out) *err_out = "Mismatched shared expert gate/up quant types at blk." + std::to_string(l);
+            return false;
+        }
         const char* dn_kn = nullptr;
+        const char* dn_r8_kn = nullptr;
         const char* dn_r16_kn = nullptr;
         const char* grp_dn_kn = nullptr;
+        const char* grp_dn_32_kn = nullptr;
+        const bool sh_dn_q4k = (lv.ffn_down_shexp.info->type == GgmlType::Q4_K);
+        if (sh_dn_q4k && lv.ffn_down_exps.info->type != GgmlType::Q4_K) {
+            if (err_out) *err_out = "Q4_K shared expert down requires Q4_K routed expert down at blk." + std::to_string(l);
+            return false;
+        }
+        if (!sh_dn_q4k && lv.ffn_down_shexp.info->type != GgmlType::Q8_0) {
+            if (err_out) *err_out = "Unsupported shared expert down quant type at blk." + std::to_string(l);
+            return false;
+        }
         switch (lv.ffn_down_exps.info->type) {
-            case GgmlType::IQ4_XS: dn_kn = "moe_down_reduce_iq4_xs"; dn_r16_kn = "moe_down_r16_iq4_xs"; grp_dn_kn = "moe_grouped_down_iq4_xs"; break;
-            case GgmlType::Q4_K:   dn_kn = "moe_down_reduce_q4_K";   dn_r16_kn = "moe_down_r16_q4_K";   grp_dn_kn = "moe_grouped_down_q4_K";   break;
+            case GgmlType::IQ4_XS: dn_kn = "moe_down_reduce_iq4_xs"; dn_r16_kn = "moe_down_r16_iq4_xs"; grp_dn_kn = "moe_grouped_down_iq4_xs"; grp_dn_32_kn = "moe_grouped_down_bn32_iq4_xs"; break;
+            case GgmlType::Q4_K:
+                dn_kn = sh_dn_q4k ? "moe_down_reduce_q4_K_shq4_K" : "moe_down_reduce_q4_K";
+                dn_r8_kn = sh_dn_q4k ? "moe_down_r8_q4_K_shq4_K" : "moe_down_r8_q4_K";
+                dn_r16_kn = sh_dn_q4k ? "moe_down_r16_q4_K_shq4_K" : "moe_down_r16_q4_K";
+                grp_dn_kn = "moe_grouped_down_q4_K";
+                grp_dn_32_kn = "moe_grouped_down_bn32_q4_K";
+                break;
             case GgmlType::Q8_0:   dn_kn = "moe_down_reduce_q8_0";   dn_r16_kn = "moe_down_r16_q8_0";   grp_dn_kn = "moe_grouped_down_q8_0";   break;
             default:
                 if (err_out) *err_out = "Unsupported MoE down quant type at blk." + std::to_string(l);
@@ -1238,6 +1394,8 @@ bool Qwen4ExpModel::load(const std::string& first_shard_path,
             !req_pso(dn_kn, lv.pso_exps_down) || !req_pso(dn_r16_kn, lv.pso_exps_down_r16) ||
             !req_pso(grp_gu_kn, lv.pso_grouped_gu) || !req_pso(grp_gu_32_kn, lv.pso_grouped_gu_32) ||
             !req_pso(grp_dn_kn, lv.pso_grouped_down)) return false;
+        if (dn_r8_kn && !req_pso(dn_r8_kn, lv.pso_exps_down_r8)) return false;
+        if (grp_dn_32_kn && !req_pso(grp_dn_32_kn, lv.pso_grouped_down_32)) return false;
 
         if (l >= cfg_.backbone_layers()) {
             if (!req_tv(p + "nextn.enorm.weight", lv.nextn_enorm) ||
@@ -1321,44 +1479,76 @@ bool Qwen4ExpModel::load(const std::string& first_shard_path,
     impl_->logits_buf     = metal_.alloc_shared(4ULL * static_cast<size_t>(cfg_.vocab_size) * sizeof(float), "s_logits");
 
     // Build fast Q4_0 shadow copy of output.weight (286 MB) for 2x faster MTP drafting!
-    // Verification ALWAYS uses the exact Q8_0 output.weight, so output distribution is 100% lossless.
+    // Verification ALWAYS uses the exact Q8_0/Q6_K output.weight, so output distribution is 100% lossless.
     // Skipped when MTP is disabled or --draft-head q8_0 is selected (saves 286 MB!).
     if (opts.enable_mtp && opts.use_q4_draft_head &&
-        cfg_.nextn_predict_layers >= 1 && impl_->output_w.info->type == GgmlType::Q8_0) {
+        cfg_.nextn_predict_layers >= 1 &&
+        (impl_->output_w.info->type == GgmlType::Q8_0 || impl_->output_w.info->type == GgmlType::Q6_K)) {
         const size_t ne0 = static_cast<size_t>(impl_->output_w.info->dims[0]);
         const size_t ne1 = static_cast<size_t>(impl_->output_w.info->dims[1]);
         const size_t n_blocks = ne0 / QK8_0;
         const size_t total_blocks = ne1 * n_blocks;
         impl_->output_draft_q4_0_buf = metal_.alloc_shared(total_blocks * sizeof(BlockQ4_0), "w_out_draft_q4");
         if (impl_->output_draft_q4_0_buf.contents) {
-            const auto* src_q8 = static_cast<const BlockQ8_0*>(gguf_.tensor_data(*impl_->output_w.info));
+            const auto out_type = impl_->output_w.info->type;
+            const auto* src_raw = static_cast<const uint8_t*>(gguf_.tensor_data(*impl_->output_w.info));
+            const size_t src_row_bytes = ggml_row_bytes(out_type, ne0);
             auto* dst_q4 = static_cast<BlockQ4_0*>(impl_->output_draft_q4_0_buf.contents);
             const unsigned n_threads = 8;
             std::vector<std::thread> workers;
             workers.reserve(n_threads);
             for (unsigned t = 0; t < n_threads; ++t) {
-                const size_t b0 = (total_blocks * t) / n_threads;
-                const size_t b1 = (total_blocks * (t + 1)) / n_threads;
-                workers.emplace_back([src_q8, dst_q4, b0, b1]() {
-                    for (size_t i = b0; i < b1; ++i) {
-                        const BlockQ8_0& s = src_q8[i];
-                        int8_t qmax = 0;
-                        int amax = 0;
-                        for (int k = 0; k < 32; ++k) {
-                            int v = s.qs[k];
-                            int av = v < 0 ? -v : v;
-                            if (av > amax) { amax = av; qmax = static_cast<int8_t>(v); }
-                        }
-                        const float d4 = (fp16_to_fp32(s.d) * static_cast<float>(qmax)) / -8.0f;
-                        const float inv_q = (qmax != 0) ? (-8.0f / static_cast<float>(qmax)) : 0.0f;
-                        BlockQ4_0& d = dst_q4[i];
-                        d.d = fp32_to_fp16(d4);
-                        for (int j = 0; j < 16; ++j) {
-                            int q0 = static_cast<int>(static_cast<float>(s.qs[j]) * inv_q + 8.5f);
-                            int q1 = static_cast<int>(static_cast<float>(s.qs[j + 16]) * inv_q + 8.5f);
-                            q0 = (q0 < 0) ? 0 : (q0 > 15 ? 15 : q0);
-                            q1 = (q1 < 0) ? 0 : (q1 > 15 ? 15 : q1);
-                            d.qs[j] = static_cast<uint8_t>(q0 | (q1 << 4));
+                const size_t r0 = (ne1 * t) / n_threads;
+                const size_t r1 = (ne1 * (t + 1)) / n_threads;
+                workers.emplace_back([out_type, src_raw, src_row_bytes, dst_q4, ne0, n_blocks, r0, r1]() {
+                    std::vector<float> row_f(out_type == GgmlType::Q6_K ? ne0 : 0);
+                    for (size_t r = r0; r < r1; ++r) {
+                        BlockQ4_0* dst_row = dst_q4 + r * n_blocks;
+                        if (out_type == GgmlType::Q8_0) {
+                            const auto* src_q8 = reinterpret_cast<const BlockQ8_0*>(src_raw + r * src_row_bytes);
+                            for (size_t b = 0; b < n_blocks; ++b) {
+                                const BlockQ8_0& s = src_q8[b];
+                                int8_t qmax = 0;
+                                int amax = 0;
+                                for (int k = 0; k < 32; ++k) {
+                                    int v = s.qs[k];
+                                    int av = v < 0 ? -v : v;
+                                    if (av > amax) { amax = av; qmax = static_cast<int8_t>(v); }
+                                }
+                                const float d4 = (fp16_to_fp32(s.d) * static_cast<float>(qmax)) / -8.0f;
+                                const float inv_q = (qmax != 0) ? (-8.0f / static_cast<float>(qmax)) : 0.0f;
+                                BlockQ4_0& d = dst_row[b];
+                                d.d = fp32_to_fp16(d4);
+                                for (int j = 0; j < 16; ++j) {
+                                    int q0 = static_cast<int>(static_cast<float>(s.qs[j]) * inv_q + 8.5f);
+                                    int q1 = static_cast<int>(static_cast<float>(s.qs[j + 16]) * inv_q + 8.5f);
+                                    q0 = (q0 < 0) ? 0 : (q0 > 15 ? 15 : q0);
+                                    q1 = (q1 < 0) ? 0 : (q1 > 15 ? 15 : q1);
+                                    d.qs[j] = static_cast<uint8_t>(q0 | (q1 << 4));
+                                }
+                            }
+                        } else {
+                            dequantize_row_q6_K(reinterpret_cast<const BlockQ6_K*>(src_raw + r * src_row_bytes),
+                                                row_f.data(), static_cast<int64_t>(ne0));
+                            for (size_t b = 0; b < n_blocks; ++b) {
+                                const float* xf = row_f.data() + b * 32;
+                                float amax = 0.0f, vmax = 0.0f;
+                                for (int k = 0; k < 32; ++k) {
+                                    float av = std::fabs(xf[k]);
+                                    if (av > amax) { amax = av; vmax = xf[k]; }
+                                }
+                                const float d4 = vmax / -8.0f;
+                                const float inv_d = (d4 != 0.0f) ? (1.0f / d4) : 0.0f;
+                                BlockQ4_0& d = dst_row[b];
+                                d.d = fp32_to_fp16(d4);
+                                for (int j = 0; j < 16; ++j) {
+                                    int q0 = static_cast<int>(xf[j] * inv_d + 8.5f);
+                                    int q1 = static_cast<int>(xf[j + 16] * inv_d + 8.5f);
+                                    q0 = (q0 < 0) ? 0 : (q0 > 15 ? 15 : q0);
+                                    q1 = (q1 < 0) ? 0 : (q1 > 15 ? 15 : q1);
+                                    d.qs[j] = static_cast<uint8_t>(q0 | (q1 << 4));
+                                }
+                            }
                         }
                     }
                 });
@@ -1525,6 +1715,7 @@ bool Qwen4ExpModel::forward_backbone_impl(const int32_t* tokens,
             if (lv.is_ple) {
                 impl_->encode_ple_layer(enc1, cfg_, kv_, lv, res_hc,
                                         (id<MTLBuffer>)impl_->ple_staged_buf[ple_buf_idx].handle,
+                                        ple_.table_type(),
                                         u_ntok, active_slot, save_all_slots, out_slots);
             }
             impl_->encode_hc_mix(enc1, cfg_, res_hc, lv.hc_attn_norm, lv.hc_attn_down_inject, lv.hc_attn_up, true, u_ntok, next_norm_fused);
